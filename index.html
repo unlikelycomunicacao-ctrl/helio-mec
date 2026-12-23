@@ -1,0 +1,38 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Hélio Mec - Oficina Mecânica</title><link rel="stylesheet" href="css/style.css"></head><body><div id="app"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script><script src="js/config.js"></script><script src="js/app.js"></script>
+<script>
+(async () => {
+  const { $, esc, sb, configOk, needConfig, field } = App;
+  if (!configOk) return needConfig();
+  const { data: { session } } = await sb.auth.getSession();
+  if (session) return location.replace("painel.html");
+  const box = document.getElementById("app");
+  const msg = (k, t) => '<div class="notice n-' + k + '" role="' + (k === "er" ? "alert" : "status") + '">' + esc(t) + '</div>';
+  function login(note) {
+    box.innerHTML = '<main class="center"><form class="card narrow" id="f" novalidate><h1 style="margin-bottom:12px">Hélio Mec - Oficina Mecânica</h1><p style="margin-top:0;color:var(--mut)">Entrar no sistema</p><div id="m">' + (note || "") + '</div>'
+      + field("email", "E-mail", { type: "email", required: true, auto: "email" }) + field("password", "Senha", { type: "password", required: true, auto: "current-password" })
+      + '<button class="btn p" style="width:100%" id="go">Entrar</button><p style="text-align:center"><button type="button" class="link" id="rec">Esqueci minha senha</button></p></form></main>';
+    $("#rec").onclick = () => recuperar();
+    $("#f").onsubmit = async (e) => {
+      e.preventDefault(); const f = e.target, email = f.email.value.trim(), password = f.password.value;
+      if (!email || !password) return $("#m").innerHTML = msg("er", "Informe e-mail e senha.");
+      $("#go").disabled = true; $("#go").textContent = "Entrando…";
+      const { error } = await sb.auth.signInWithPassword({ email, password });
+      if (error) { $("#go").disabled = false; $("#go").textContent = "Entrar"; return $("#m").innerHTML = msg("er", "E-mail ou senha incorretos."); }
+      location.replace("painel.html");
+    };
+  }
+  function recuperar() {
+    box.innerHTML = '<main class="center"><form class="card narrow" id="f" novalidate><h1 style="margin-bottom:12px">Recuperar acesso</h1><div id="m"></div>'
+      + field("email", "E-mail cadastrado", { type: "email", required: true }) + '<button class="btn p" style="width:100%" id="go">Enviar link</button><p style="text-align:center"><button type="button" class="link" id="vol">Voltar ao login</button></p></form></main>';
+    $("#vol").onclick = () => login();
+    $("#f").onsubmit = async (e) => {
+      e.preventDefault(); const email = e.target.email.value.trim(); if (!email) return $("#m").innerHTML = msg("er", "Informe o e-mail.");
+      $("#go").disabled = true;
+      await sb.auth.resetPasswordForEmail(email, { redirectTo: new URL("redefinir.html", location.href).href });
+      $("#m").innerHTML = msg("ok", "Se o e-mail estiver cadastrado, você receberá um link para criar uma nova senha."); $("#go").disabled = false;
+    };
+  }
+  login();
+})();
+</script></body></html>
