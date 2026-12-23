@@ -1,0 +1,35 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Hélio Mec - Oficina Mecânica</title><link rel="stylesheet" href="css/style.css"></head><body><div id="app"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script><script src="js/config.js"></script><script src="js/app.js"></script>
+<script>
+(async () => {
+  const A = App, { esc, $ } = A;
+  const ctx = await A.boot({ title: "Financeiro", perm: "finance:view" }); const { sb, main } = ctx;
+  const { data: meth } = await sb.from("payment_methods").select("id,name"); const METH = Object.fromEntries((meth || []).map((m) => [m.id, m.name]));
+  const now = A.today();
+  main.innerHTML = '<div class="head"><h1>Financeiro</h1><form class="bar" id="mf" style="margin:0"><label for="mes" class="sub" style="align-self:center">Mês</label><input id="mes" type="month" value="' + now.slice(0, 7) + '" style="width:auto"><button class="btn">Atualizar</button></form></div>'
+    + '<div id="fin-out"><p class="state" role="status">Carregando…</p></div>';
+  $("#mf").onsubmit = (e) => { e.preventDefault(); load(); };
+  async function load() {
+    const mes = $("#mes").value || now.slice(0, 7), [y, mo] = mes.split("-").map(Number), from = mes + "-01", to = mes + "-" + String(new Date(y, mo, 0).getDate()).padStart(2, "0");
+    const [{ data: s, error }, { data: ps }] = await Promise.all([sb.rpc("finance_summary", { p_from: from, p_to: to }),
+      sb.from("payments").select("amount_cents,method_id").not("receivable_id", "is", null).gte("paid_at", from).lte("paid_at", to).limit(5000)]);
+    if (error || !s) { $("#fin-out").innerHTML = A.notice("er", "Não foi possível carregar. Confira se a migração 0005 foi aplicada."); return; }
+    const byM = {}; (ps || []).forEach((p) => (byM[p.method_id] = (byM[p.method_id] || 0) + p.amount_cents));
+    const k = (l, v, h, def) => '<div class="card kpi"><span style="color:var(--mut)">' + l + '</span><b>' + A.brl(v) + '</b><span class="sub">' + def + "</span>" + (h ? ' <a href="' + h + '">Ver contas</a>' : "") + "</div>";
+    const custo = Math.round(s.custo_pecas_cents || 0), bruto = s.faturamento_cents - custo, resComp = s.faturamento_cents - s.despesas_cents, resCaixa = s.recebido_cents - s.pago_cents;
+    $("#fin-out").innerHTML = '<h2>Por competência (o que foi vendido e gasto no mês)</h2><div class="cards">'
+      + k("Faturamento", s.faturamento_cents, "receber.html", "Cobranças emitidas no mês, já sem descontos e sem contas canceladas.")
+      + k("Despesas", s.despesas_cents, "pagar.html", "Contas a pagar emitidas no mês, sem canceladas.")
+      + k("Custo das peças", custo, "estoque.html", "Peças baixadas do estoque para OS no mês, ao custo médio, já sem as devoluções.")
+      + k("Lucro bruto estimado", bruto, "", "Faturamento − custo das peças. Não inclui mão de obra nem despesas fixas.")
+      + k("Resultado por competência", resComp, "", "Faturamento − despesas do mês. É um resultado gerencial, não o lucro contábil.") + '</div>'
+      + '<h2 style="margin-top:16px">Por caixa (o dinheiro que entrou e saiu no mês)</h2><div class="cards">'
+      + k("Recebido", s.recebido_cents, "", "Recebimentos do mês, já descontados os estornos.") + k("Pago", s.pago_cents, "", "Pagamentos de despesas do mês, já descontados os estornos.") + k("Resultado de caixa", resCaixa, "", "Recebido − pago.") + '</div>'
+      + '<h2 style="margin-top:16px">Posição atual</h2><div class="cards">'
+      + k("A receber em aberto", s.a_receber_cents, "receber.html", "Saldo de todas as cobranças não pagas.") + k("Vencido a receber", s.vencido_receber_cents, "receber.html", s.vencido_receber_qtd + " conta(s) vencida(s).")
+      + k("A pagar em aberto", s.a_pagar_cents, "pagar.html", "Saldo de todas as despesas não pagas.") + k("A pagar em até 7 dias", s.a_pagar_7d_cents, "pagar.html", s.vencido_pagar_qtd + " conta(s) já vencida(s).") + '</div>'
+      + '<h2 style="margin-top:16px">Recebimentos por forma de pagamento</h2><div class="card">' + (Object.keys(byM).length ? '<div class="tw"><table><thead><tr><th>Forma</th><th class="n">Valor</th></tr></thead><tbody>' + Object.entries(byM).map(([id, v]) => "<tr><td>" + esc(METH[id] || "—") + '</td><td class="n">' + A.brl(v) + "</td></tr>").join("") + "</tbody></table></div>" : '<p class="sub">Nenhum recebimento neste mês.</p>') + "</div>";
+  }
+  load();
+})();
+</script></body></html>

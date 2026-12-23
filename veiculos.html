@@ -1,0 +1,81 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Hélio Mec - Oficina Mecânica</title><link rel="stylesheet" href="css/style.css"></head><body><div id="app"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script><script src="js/config.js"></script><script src="js/app.js"></script>
+<script>
+(async () => {
+  const A = App, { esc, $, fmt } = A;
+  const ctx = await A.boot({ title: "Veículos", perm: "vehicles:view" }); const { sb, can, main, user } = ctx;
+  const SIZE = 20, st = { q: "", status: "ativos", sort: "placa", page: 1 };
+  main.innerHTML = '<div class="head"><h1>Veículos</h1>' + (can("vehicles:create") ? '<button class="btn nova" id="new"><span class="mais" aria-hidden="true">+</span> Novo veículo</button>' : "") + '</div>'
+    + '<form class="card filters" id="flt" role="search"><input id="q" placeholder="Placa, cliente, marca ou modelo" aria-label="Buscar veículos">'
+    + '<select id="status" aria-label="Situação"><option value="ativos">Ativos</option><option value="inativos">Inativos</option><option value="todos">Todos</option></select>'
+    + '<select id="sort" aria-label="Ordenação"><option value="placa">Placa (A–Z)</option><option value="recentes">Mais recentes</option></select><button class="btn">Filtrar</button></form>'
+    + '<div class="card"><div id="list"></div><div id="pg"></div></div><dialog id="dlg"></dialog>';
+  $("#flt").onsubmit = (e) => { e.preventDefault(); st.q = $("#q").value.replace(/[,()%*\\]/g, "").trim(); st.status = $("#status").value; st.sort = $("#sort").value; st.page = 1; load(); };
+
+  async function load() {
+    const L = $("#list"); L.innerHTML = '<p class="state" role="status">Carregando…</p>'; $("#pg").innerHTML = "";
+    let q = sb.from("vehicles").select("id,plate,brand,model,year_model,mileage_km,active,customers(name)", { count: "exact" });
+    if (st.status === "ativos") q = q.eq("active", true); if (st.status === "inativos") q = q.eq("active", false);
+    if (st.q) {
+      const parts = ["brand.ilike.%" + st.q + "%", "model.ilike.%" + st.q + "%"], pl = A.plate(st.q); if (pl) parts.push("plate.ilike.%" + pl + "%");
+      const { data: cs } = await sb.from("customers").select("id").ilike("name", "%" + st.q + "%").limit(50); const ids = (cs || []).map((c) => c.id); if (ids.length) parts.push("customer_id.in.(" + ids.join(",") + ")");
+      q = q.or(parts.join(","));
+    }
+    q = st.sort === "recentes" ? q.order("created_at", { ascending: false }) : q.order("plate");
+    const { data, count, error } = await q.range((st.page - 1) * SIZE, st.page * SIZE - 1);
+    if (error) { L.innerHTML = '<p class="state err" role="alert">Não foi possível carregar os veículos. Confira se as migrações foram aplicadas.</p>'; return; }
+    if (!data.length) { L.innerHTML = '<p class="state">' + (st.q ? "Nenhum veículo encontrado para essa busca." : "Nenhum veículo cadastrado ainda.") + "</p>"; return; }
+    L.innerHTML = '<div class="tw"><table><thead><tr><th>Placa</th><th>Veículo</th><th>Cliente</th><th>Km</th><th>Situação</th></tr></thead><tbody>'
+      + data.map((v) => '<tr><td><button class="link" data-id="' + v.id + '">' + esc(v.plate) + '</button></td><td>' + esc(v.brand + " " + v.model + (v.year_model ? " " + v.year_model : "")) + '</td><td>' + esc(v.customers ? v.customers.name : "—") + '</td><td>' + esc(fmt.km(v.mileage_km)) + '</td><td>' + A.badge(v.active) + '</td></tr>').join("") + "</tbody></table></div>";
+    A.pager($("#pg"), { page: st.page, total: count, size: SIZE, go: (p) => { st.page = p; load(); } });
+  }
+  $("#list").onclick = (e) => { const b = e.target.closest("[data-id]"); if (b) openForm(b.dataset.id); };
+  if ($("#new")) $("#new").onclick = () => openForm(null);
+
+  async function openForm(id) {
+    let v = {}, hist = [];
+    if (id) {
+      const r = await sb.from("vehicles").select("*").eq("id", id).maybeSingle(); if (!r.data) return A.toast("Veículo não encontrado."); v = r.data;
+      hist = (await sb.from("vehicle_customer_history").select("id,started_at,ended_at,customers(name)").eq("vehicle_id", id).order("started_at", { ascending: false })).data || [];
+    }
+    const cq = await sb.from("customers").select("id,name").order("name").limit(1000);
+    const customers = (cq.data || []).filter((c) => true);
+    const canSave = can(id ? "vehicles:edit" : "vehicles:create"), dlg = $("#dlg"), f = A.field;
+    dlg.innerHTML = '<form id="vf" novalidate><h2>' + (id ? esc(v.plate + " — " + v.brand + " " + v.model) : "Novo veículo") + '</h2><div id="msg"></div><div class="grid2">'
+      + A.select("customer_id", "Cliente responsável", customers.map((c) => [c.id, c.name]), v.customer_id, { required: true, span: true, blank: "Selecione…" })
+      + f("plate", "Placa", { required: true, value: v.plate, max: 8, hint: "ABC1234 ou ABC1D23" }) + f("brand", "Marca", { required: true, value: v.brand }) + f("model", "Modelo", { required: true, value: v.model }) + f("version", "Versão", { value: v.version })
+      + f("year_made", "Ano de fabricação", { value: v.year_made, mode: "numeric", max: 4 }) + f("year_model", "Ano-modelo", { value: v.year_model, mode: "numeric", max: 4 }) + f("color", "Cor", { value: v.color })
+      + A.select("fuel", "Combustível", A.FUELS, v.fuel) + f("mileage_km", "Quilometragem atual", { value: v.mileage_km, mode: "numeric" }) + f("chassis", "Chassi", { value: v.chassis, max: 17 }) + f("renavam", "Renavam", { value: v.renavam, mode: "numeric" })
+      + A.textarea("tech_notes", "Observações técnicas", v.tech_notes) + '</div>'
+      + (id ? '<h2>Histórico de responsáveis</h2><ul>' + hist.map((h) => "<li>" + esc((h.customers ? h.customers.name : "—") + " · desde " + fmt.date(h.started_at) + (h.ended_at ? " até " + fmt.date(h.ended_at) : " (atual)")) + "</li>").join("") + '</ul><p style="color:var(--mut);font-size:13px">A linha do tempo de serviços, peças e fotos aparecerá aqui quando os módulos de ordens de serviço e anexos forem implementados.</p>' : "")
+      + '<div class="bar"><button class="btn p" id="save" ' + (canSave ? "" : "disabled") + '>Salvar veículo</button><button type="button" class="btn" id="close">Fechar</button>'
+      + (id && can("vehicles:edit") ? '<button type="button" class="btn ' + (v.active ? "d" : "") + '" id="tog">' + (v.active ? "Inativar veículo" : "Reativar veículo") + "</button>" : "") + "</div></form>";
+    dlg.showModal(); $("#close").onclick = () => dlg.close();
+    if ($("#tog")) $("#tog").onclick = async () => {
+      if (!confirm(v.active ? "Inativar este veículo? O histórico será mantido." : "Reativar este veículo?")) return;
+      const { error } = await sb.from("vehicles").update({ active: !v.active }).eq("id", id);
+      if (error) return A.toast("Não foi possível concluir a operação."); dlg.close(); A.toast("Operação concluída."); load();
+    };
+    $("#vf").onsubmit = async (e) => {
+      e.preventDefault(); const form = e.target, x = A.values(form), er = {}; $("#msg").innerHTML = "";
+      x.plate = A.plate(x.plate); x.chassis = x.chassis.toUpperCase().replace(/\s/g, ""); const maxY = new Date().getFullYear() + 1;
+      if (!x.customer_id) er.customer_id = "Selecione o cliente responsável.";
+      if (!A.PLATE_RE.test(x.plate)) er.plate = "Placa inválida. Use o formato ABC1234 ou ABC1D23.";
+      if (!x.brand) er.brand = "Informe a marca."; if (!x.model) er.model = "Informe o modelo.";
+      for (const [k, l] of [["year_made", "Ano de fabricação"], ["year_model", "Ano-modelo"]]) if (x[k] && !(/^\d{4}$/.test(x[k]) && +x[k] >= 1900 && +x[k] <= maxY)) er[k] = l + " inválido.";
+      if (x.mileage_km && !/^\d+$/.test(x.mileage_km)) er.mileage_km = "Informe a quilometragem em números inteiros.";
+      if (x.chassis && !/^[A-HJ-NPR-Z0-9]{17}$/.test(x.chassis)) er.chassis = "O chassi deve ter 17 caracteres (sem I, O e Q).";
+      A.showErrors(form, er); if (Object.keys(er).length) return;
+      const n = (s) => s || null;
+      const payload = { customer_id: x.customer_id, plate: x.plate, brand: x.brand, model: x.model, version: n(x.version), year_made: x.year_made ? +x.year_made : null, year_model: x.year_model ? +x.year_model : null, color: n(x.color), fuel: n(x.fuel), mileage_km: x.mileage_km ? +x.mileage_km : null, chassis: n(x.chassis), renavam: n(x.renavam), tech_notes: n(x.tech_notes) };
+      $("#save").disabled = true;
+      const res = id ? await sb.from("vehicles").update(payload).eq("id", id).select("id") : await sb.from("vehicles").insert({ ...payload, created_by: user.id }).select("id");
+      $("#save").disabled = false;
+      if (res.error) { if (res.error.code === "23505") return A.showErrors(form, res.error.message.includes("chassis") ? { chassis: "Já existe um veículo com este chassi." } : { plate: "Já existe um veículo com esta placa." }); return $("#msg").innerHTML = A.notice("er", "Não foi possível salvar. Tente novamente."); }
+      if (!res.data || !res.data.length) return $("#msg").innerHTML = A.notice("er", "Nenhuma alteração foi salva (cadastro inexistente ou sem permissão).");
+      dlg.close(); A.toast("Veículo salvo."); load();
+    };
+  }
+  load();
+})();
+</script></body></html>

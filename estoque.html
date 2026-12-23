@@ -1,0 +1,201 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Hélio Mec - Oficina Mecânica</title><link rel="stylesheet" href="css/style.css"></head><body><div id="app"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script><script src="js/config.js"></script><script src="js/app.js"></script>
+<script>
+(async () => {
+  const A = App, { esc, $ } = A;
+  const ctx = await A.boot({ title: "Estoque", perm: "inventory:view" }); const { sb, can, main } = ctx;
+  const seeCost = can("inventory:edit") || can("finance:view"), SIZE = 20;
+  const UNITS = [["un", "unidade"], ["l", "litro"], ["kg", "kg"], ["m", "metro"], ["par", "par"], ["jogo", "jogo"], ["cx", "caixa"]];
+  const n3 = (n) => Number(n).toLocaleString("pt-BR", { maximumFractionDigits: 3 }), cost = (c) => A.brl(Math.round(Number(c)));
+  const st = { q: "", filtro: new URLSearchParams(location.search).get("filtro") || "ativos", page: 1 };
+  const KINDS = { entrada: "Entrada", saida: "Saída", ajuste: "Ajuste", devolucao: "Devolução" };
+  const staff = await A.staffMap(sb);
+
+  main.innerHTML = '<div class="head"><h1>Estoque</h1><div class="bar" style="margin:0"><button type="button" class="btn" id="sup">Fornecedores</button>' + (can("inventory:create") ? '<button type="button" class="btn p" id="ent">Registrar entrada</button>' : "") + (can("inventory:create") ? '<button class="btn nova" id="new"><span class="mais" aria-hidden="true">+</span> Nova peça</button>' : "") + '</div></div>'
+    + '<div class="cards" id="sum" style="margin-bottom:12px"></div>'
+    + '<form class="card filters" id="flt" role="search"><input id="q" placeholder="Código, nome ou categoria" aria-label="Buscar peças"><select id="filtro" aria-label="Filtro"><option value="ativos">Ativas</option><option value="baixo">Abaixo do mínimo</option><option value="inativos">Inativas</option><option value="todos">Todas</option></select><span></span><button class="btn">Filtrar</button></form>'
+    + '<div class="card"><div id="list"></div><div id="pg"></div></div>'
+    + '<div class="card"><h2>Mais usadas nos últimos 90 dias</h2><div id="top"><p class="sub">Carregando…</p></div></div><dialog id="dlg"></dialog>';
+  $("#filtro").value = st.filtro;
+  $("#flt").onsubmit = (e) => { e.preventDefault(); st.q = $("#q").value.replace(/[,()%*\\]/g, "").trim(); st.filtro = $("#filtro").value; st.page = 1; load(); };
+
+  const marginCell = (i) => { const pr = Number(i.price_cents), c = Math.round(Number(i.avg_cost_cents)) || Number(i.purchase_cost_cents || 0);
+    if (pr <= 0) return '<span class="badge b-er"><span aria-hidden="true">!</span>Sem preço</span>'; if (c <= 0) return "—";
+    if (pr < c) return '<span class="badge b-er"><span aria-hidden="true">✕</span>Prejuízo</span>'; return (((pr - c) / pr) * 100).toLocaleString("pt-BR", { maximumFractionDigits: 1 }) + "%"; };
+  async function summary() {
+    const { data } = await sb.from("stock_items_view").select("qty_on_hand,avg_cost_cents,low_stock").eq("active", true).limit(5000);
+    const rows = data || [], value = rows.reduce((a, r) => a + Number(r.qty_on_hand) * Number(r.avg_cost_cents), 0), low = rows.filter((r) => r.low_stock).length;
+    $("#sum").innerHTML = '<div class="card kpi"><span style="color:var(--mut)">Peças ativas</span><b>' + rows.length + '</b></div>'
+      + '<a class="card kpi" href="estoque.html?filtro=baixo"><span style="color:var(--mut)">Abaixo do mínimo</span><b>' + low + '</b></a>'
+      + (seeCost ? '<div class="card kpi"><span style="color:var(--mut)">Valor do estoque (custo médio)</span><b>' + cost(value) + '</b></div>' : "");
+  }
+  async function top() {
+    const since = new Date(Date.now() - 90 * 864e5).toISOString();
+    const { data } = await sb.from("stock_movements").select("item_id,qty,kind,stock_items(sku,name,unit)").in("kind", ["saida", "devolucao"]).gte("created_at", since).limit(5000);
+    const acc = {}; (data || []).forEach((m) => { const k = m.item_id; acc[k] = acc[k] || { it: m.stock_items, q: 0 }; acc[k].q += -Number(m.qty); });
+    const list = Object.values(acc).filter((x) => x.q > 0).sort((a, b) => b.q - a.q).slice(0, 5);
+    $("#top").innerHTML = list.length ? '<ol>' + list.map((x) => "<li>" + esc(x.it.sku + " — " + x.it.name) + ": <b>" + n3(x.q) + " " + esc(x.it.unit) + "</b></li>").join("") + "</ol>" : '<p class="sub">Ainda não há saídas registradas.</p>';
+  }
+
+  async function load() {
+    const L = $("#list"); L.innerHTML = '<p class="state" role="status">Carregando…</p>'; $("#pg").innerHTML = "";
+    let q = sb.from("stock_items_view").select("*", { count: "exact" });
+    if (st.filtro === "ativos") q = q.eq("active", true); else if (st.filtro === "inativos") q = q.eq("active", false); else if (st.filtro === "baixo") q = q.eq("low_stock", true);
+    if (st.q) q = q.or("sku.ilike.%" + st.q + "%,name.ilike.%" + st.q + "%,category.ilike.%" + st.q + "%");
+    const { data, count, error } = await q.order("name").range((st.page - 1) * SIZE, st.page * SIZE - 1);
+    if (error) { L.innerHTML = '<p class="state err" role="alert">Não foi possível carregar o estoque. Confira se a migração 0006 foi aplicada.</p>'; return; }
+    if (!data.length) { L.innerHTML = '<p class="state">' + (st.q || st.filtro !== "ativos" ? "Nenhuma peça encontrada." : "Nenhuma peça cadastrada ainda.") + "</p>"; return; }
+    L.innerHTML = '<div class="tw"><table><thead><tr><th>Código</th><th>Peça</th><th class="n">Saldo</th><th class="n">Reservado</th><th class="n">Disponível</th><th class="n">Mínimo</th><th class="n">Preço</th>' + (seeCost ? '<th class="n">Custo médio</th><th class="n">Margem</th>' : "") + '<th>Local</th><th></th></tr></thead><tbody>'
+      + data.map((i) => '<tr><td>' + esc(i.sku) + '</td><td>' + esc(i.name) + (i.low_stock ? ' <span class="badge b-er"><span aria-hidden="true">!</span>Baixo</span>' : "") + (i.active ? "" : ' <span class="badge b-nt"><span aria-hidden="true">○</span>Inativa</span>') + '<br><span class="sub">' + esc([i.category, i.brand].filter(Boolean).join(" · ")) + '</span></td><td class="n">' + n3(i.qty_on_hand) + " " + esc(i.unit) + '</td><td class="n">' + n3(i.reserved_qty) + '</td><td class="n">' + n3(i.available_qty) + '</td><td class="n">' + n3(i.min_qty) + '</td><td class="n">' + A.brl(i.price_cents) + "</td>" + (seeCost ? '<td class="n">' + cost(i.avg_cost_cents) + "</td><td class=\"n\">" + marginCell(i) + "</td>" : "") + "<td>" + esc(i.location || "—") + '</td><td class="n">'
+        + '<button class="kebab" data-k="' + i.id + '" aria-haspopup="menu" aria-expanded="false" aria-label="Ações da peça ' + esc(i.name) + '">⋮</button>' + "</td></tr>").join("") + "</tbody></table></div>";
+    A.pager($("#pg"), { page: st.page, total: count, size: SIZE, go: (p) => { st.page = p; load(); } });
+    const byId = Object.fromEntries(data.map((r) => [r.id, r]));
+    L.onclick = (e) => { const bt = e.target.closest("[data-k]"); if (!bt) return; const row = byId[bt.dataset.k];
+      openMenu(bt, [can("inventory:create") && row.active ? ["Entrada", () => openEntry(row)] : null, can("inventory:edit") ? ["Ajustar estoque", () => openMove(row)] : null,
+        ["Histórico", () => openHist(row)], can("inventory:edit") ? ["Editar peça", () => openItem(row)] : null].filter(Boolean)); };
+  }
+  let menuEl = null, menuBtn = null;
+  function closeMenu(focus) { if (menuEl) { menuEl.remove(); menuEl = null; } if (menuBtn) { menuBtn.setAttribute("aria-expanded", "false"); if (focus) menuBtn.focus(); menuBtn = null; } }
+  function openMenu(btn, opts) {
+    if (menuBtn === btn) return closeMenu(true); closeMenu();
+    menuEl = document.createElement("div"); menuEl.className = "menu"; menuEl.setAttribute("role", "menu");
+    opts.forEach(([label, fn]) => { const o = document.createElement("button"); o.type = "button"; o.setAttribute("role", "menuitem"); o.textContent = label; o.onclick = () => { closeMenu(); fn(); }; menuEl.appendChild(o); });
+    document.body.appendChild(menuEl); btn.setAttribute("aria-expanded", "true"); menuBtn = btn;
+    const r = btn.getBoundingClientRect(), w = menuEl.offsetWidth, h = menuEl.offsetHeight;
+    menuEl.style.left = Math.max(8, Math.min(r.right - w, innerWidth - w - 8)) + "px";
+    menuEl.style.top = (r.bottom + h + 8 > innerHeight ? Math.max(8, r.top - h - 4) : r.bottom + 4) + "px";
+    menuEl.querySelector("button").focus({ preventScroll: true });
+  }
+  document.addEventListener("click", (e) => { if (menuEl && !menuEl.contains(e.target) && !e.target.closest("[data-k]")) closeMenu(); });
+  document.addEventListener("keydown", (e) => { if (!menuEl) return; if (e.key === "Escape") closeMenu(true);
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); const it = [...menuEl.querySelectorAll("button")], i = it.indexOf(document.activeElement); it[(i + (e.key === "ArrowDown" ? 1 : -1) + it.length) % it.length].focus(); } });
+  addEventListener("scroll", () => closeMenu(), true); addEventListener("resize", () => closeMenu());
+  const refresh = () => { summary(); top(); load(); };
+  const show = (html) => { const d = $("#dlg"); d.innerHTML = html; d.showModal(); const x = d.querySelector("#close"); if (x) x.onclick = () => d.close(); return d; };
+  const supOpts = async () => ((await sb.from("suppliers").select("id,name").eq("active", true).order("name")).data || []).map((s) => [s.id, s.name]);
+
+  async function openItem(it) {
+    it = it || {}; const sup = await supOpts(), f = A.field; let dupOk = false;
+    const cents = (c) => (Number(c) / 100).toFixed(2).replace(".", ","), fmtp = (x) => x.toLocaleString("pt-BR", { maximumFractionDigits: 1 }) + "%";
+    const cost0 = it.id ? (Number(it.purchase_cost_cents) > 0 ? Number(it.purchase_cost_cents) : Math.round(Number(it.avg_cost_cents))) : 0;
+    const d = show('<form id="if" novalidate><h2>' + (it.id ? "Editar peça" : "Nova peça") + '</h2><div id="msg"></div><div class="grid2">'
+      + f("sku", "Código interno (CI)", { required: true, value: it.sku, max: 40, hint: "Letras maiúsculas, números, ponto, hífen ou sublinhado." }) + f("name", "Nome/Modelo", { required: true, value: it.name })
+      + f("brand", "Marca", { value: it.brand }) + A.select("unit", "Unidade", UNITS, it.unit || "un", { blank: false })
+      + f("cost", "Valor de compra unitário (R$)", { mode: "decimal", value: cost0 > 0 ? cents(cost0) : "", hint: "Quanto você paga por unidade. É a base do cálculo do preço de venda." })
+      + f("price", "Preço de venda (R$)", { mode: "decimal", required: true, value: it.id && it.price_cents > 0 ? cents(it.price_cents) : "", hint: "Calculado pela margem desejada; você ainda pode ajustar." })
+      + f("mk", "Margem de lucro desejada (%)", { mode: "decimal", hint: "Ex.: 30" }) + A.select("mkbase", "Aplicar a margem sobre", [["venda", "Preço de venda (margem)"], ["custo", "Valor de compra (markup)"]], "venda", { blank: false })
+      + '<p class="sub span2" id="mg" aria-live="polite"></p>'
+      + '<p class="sub span2">Como calcula: <b>margem sobre a venda</b> → preço = compra ÷ (1 − margem). <b>Markup</b> → preço = compra × (1 + markup). Ex.: compra R$ 100,00 e 30% dá R$ 142,86 (margem) ou R$ 130,00 (markup).</p>'
+      + f("min_qty", "Estoque mínimo", { mode: "decimal", value: it.id ? String(it.min_qty).replace(".", ",") : "0" }) + f("location", "Localização física", { value: it.location })
+      + A.select("supplier_id", "Fornecedor principal", sup, it.supplier_id, { blank: "Não definido" }) + (it.id ? "" : f("init_qty", "Quantidade inicial em estoque (opcional)", { mode: "decimal", hint: "Usa o valor de compra acima como custo." }))
+      + A.textarea("description", "Descrição", it.description)
+      + (it.id ? '<label class="span2" style="display:flex;gap:10px;align-items:center;min-height:44px"><input type="checkbox" name="active" ' + (it.active ? "checked" : "") + '> Peça ativa</label>' : "") + '</div>'
+      + (it.id ? '<p class="sub">O saldo e o custo médio mudam apenas por movimentações (entrada, ajuste, uso em OS). O valor de compra acima é a referência para o preço e se atualiza a cada compra.</p>' : '<p class="sub">Depois de cadastrar, use <b>Registrar entrada</b> para lançar compras.</p>')
+      + '<div class="bar"><button class="btn p" id="save">Salvar peça</button><button type="button" class="btn" id="close">Cancelar</button></div></form>');
+    const costNow = () => A.parseBRL($("#cost").value) || 0;
+    const mgUpdate = () => { const el = $("#mg"), c = costNow(), pr = A.parseBRL($("#price").value) || 0;
+      if (!c) { el.textContent = "Informe o valor de compra para ver o lucro e a margem."; return; } if (!pr) { el.textContent = ""; return; }
+      const avg = it.id ? Math.round(Number(it.avg_cost_cents)) : 0, ex = avg > 0 && avg !== c ? " · Custo médio no estoque: " + A.brl(avg) : "";
+      el.textContent = pr < c ? "⚠ Preço abaixo do valor de compra: prejuízo de " + A.brl(c - pr) + " por unidade." : "Lucro por unidade: " + A.brl(pr - c) + " · Margem sobre a venda: " + fmtp(((pr - c) / pr) * 100) + " · Markup sobre o custo: " + fmtp(((pr - c) / c) * 100) + ex; };
+    const calc = () => { if ($("#mk").value === "") return; const m = Number(String($("#mk").value).replace(",", ".")), c = costNow(); if (!(m >= 0) || !c) return;
+      const venda = $("#mkbase").value === "venda"; if (venda && m >= 100) return; $("#price").value = cents(Math.round(venda ? c / (1 - m / 100) : c * (1 + m / 100))); };
+    $("#cost").oninput = () => { calc(); mgUpdate(); }; $("#price").oninput = mgUpdate; $("#mk").oninput = () => { calc(); mgUpdate(); }; $("#mkbase").onchange = $("#mk").oninput; mgUpdate();
+    $("#if").onsubmit = async (e) => {
+      e.preventDefault(); const form = e.target, v = A.values(form), er = {}; $("#msg").innerHTML = ""; v.sku = v.sku.toUpperCase();
+      if (!/^[A-Z0-9._-]{1,40}$/.test(v.sku)) er.sku = "Use letras, números, ponto, hífen ou sublinhado (até 40)."; if (!v.name) er.name = "Informe o nome ou modelo.";
+      const price = v.price ? A.parseBRL(v.price) : 0, needP = !it.id || v.active === "on"; if (price == null || (needP && price <= 0)) er.price = "Informe o preço de venda (maior que zero).";
+      const cst = v.cost ? A.parseBRL(v.cost) : 0; if (cst == null) er.cost = "Valor de compra inválido.";
+      const mq = Number(String(v.min_qty || "0").replace(",", ".")); if (!(mq >= 0)) er.min_qty = "Informe um número maior ou igual a zero.";
+      const iq = !it.id && v.init_qty ? A.parseQty(v.init_qty) : null;
+      if (!it.id && v.init_qty && iq == null) er.init_qty = "Quantidade inválida."; if (iq != null && !v.cost) er.cost = "Informe o valor de compra para lançar o estoque inicial.";
+      A.showErrors(form, er); if (Object.keys(er).length) return; const n = (x) => x || null;
+      if (!it.id && !dupOk) {
+        const { data: dp } = await sb.from("stock_items").select("sku,name").ilike("name", v.name.replace(/[%_]/g, "")).limit(3);
+        if (dp && dp.length) { $("#msg").innerHTML = A.notice("wn", "<b>Já existe peça com este nome:</b> " + dp.map((x) => esc(x.sku + " — " + x.name)).join("; ") + '.<br>Para <b>dar entrada</b> em uma peça existente, use <b>Registrar entrada</b>. <button type="button" class="btn" id="mesmo">Cadastrar mesmo assim</button>'); $("#mesmo").onclick = () => { dupOk = true; form.requestSubmit(); }; return; }
+      }
+      const payload = { sku: v.sku, name: v.name, brand: n(v.brand), unit: v.unit, price_cents: price, purchase_cost_cents: cst || 0, min_qty: mq, location: n(v.location), supplier_id: v.supplier_id || null, description: n(v.description) };
+      if (it.id) payload.active = v.active === "on"; $("#save").disabled = true;
+      const res = it.id ? await sb.from("stock_items").update(payload).eq("id", it.id).select("id") : await sb.from("stock_items").insert(payload).select("id");
+      $("#save").disabled = false;
+      if (res.error) { if (res.error.code === "23505") return A.showErrors(form, { sku: "Já existe uma peça com este código." }); return $("#msg").innerHTML = A.notice("er", esc(A.humanError(res.error))); }
+      if (!it.id && iq != null) {
+        const en = await sb.rpc("stock_entry", { p_item: res.data[0].id, p_qty: iq, p_unit_cost_cents: cst, p_supplier: v.supplier_id || null, p_doc: null, p_note: "Estoque inicial", p_due: null });
+        if (en.error) { d.close(); refresh(); return A.toast("Peça criada, mas a entrada inicial falhou: " + A.humanError(en.error)); }
+      }
+      d.close(); A.toast("Peça salva."); refresh();
+    };
+  }
+
+  async function openEntry(it) {
+    const sup = await supOpts(), f = A.field; let all = [];
+    if (!it) { const r = await sb.from("stock_items").select("id,sku,name,unit,qty_on_hand,supplier_id").eq("active", true).order("name").limit(1000); all = r.data || []; if (!all.length) return A.toast("Cadastre uma peça primeiro."); }
+    const head = it ? '<p class="sub">' + esc(it.sku + " — " + it.name) + '<br>Saldo atual: <b>' + n3(it.qty_on_hand) + " " + esc(it.unit) + "</b></p>"
+      : '<div class="grid2">' + A.select("item_id", "Peça já cadastrada", all.map((x) => [x.id, x.sku + " — " + x.name]), "", { required: true, blank: "Selecione a peça…", span: true }) + '</div><p class="sub" id="saldo"></p>';
+    const d = show('<form id="ef" novalidate><h2>Entrada de estoque</h2>' + head + '<div id="msg"></div><div class="grid2">'
+      + f("qty", "Quantidade comprada", { mode: "decimal", required: true }) + f("cost", "Custo unitário (R$)", { mode: "decimal", required: true, hint: "Entra no cálculo do custo médio." })
+      + A.select("supplier_id", "Fornecedor", sup, it ? it.supplier_id : "", { blank: "Não informado" }) + f("doc", "Nº da nota / documento") + f("note", "Observação", { span: true })
+      + (can("finance:create") ? f("due", "Gerar conta a pagar com vencimento em", { type: "date", span: true, hint: "Opcional. Deixe em branco para não gerar." }) : "") + '</div>'
+      + '<div class="bar"><button class="btn p" id="save">Registrar entrada</button><button type="button" class="btn" id="close">Cancelar</button></div></form>');
+    if (!it) $("#item_id").onchange = (e) => { const x = all.find((y) => y.id === e.target.value); $("#saldo").textContent = x ? "Saldo atual: " + n3(x.qty_on_hand) + " " + x.unit : ""; if (x && x.supplier_id) $("#supplier_id").value = x.supplier_id; };
+    $("#ef").onsubmit = async (e) => {
+      e.preventDefault(); const form = e.target, v = A.values(form), er = {}, qty = A.parseQty(v.qty), c = A.parseBRL(v.cost); $("#msg").innerHTML = "";
+      if (!it && !v.item_id) er.item_id = "Escolha a peça."; if (qty == null) er.qty = "Informe uma quantidade maior que zero."; if (c == null) er.cost = "Informe o custo (use 0 se for bonificação)."; A.showErrors(form, er); if (Object.keys(er).length) return;
+      $("#save").disabled = true;
+      const { error } = await sb.rpc("stock_entry", { p_item: it ? it.id : v.item_id, p_qty: qty, p_unit_cost_cents: c, p_supplier: v.supplier_id || null, p_doc: v.doc || null, p_note: v.note || null, p_due: v.due || null });
+      $("#save").disabled = false; if (error) return $("#msg").innerHTML = A.notice("er", esc(A.humanError(error)));
+      d.close(); A.toast("Entrada registrada."); refresh();
+    };
+  }
+
+  function openMove(it) {
+    const d = show('<form id="mf" novalidate><h2>Ajustar estoque</h2><p class="sub">' + esc(it.sku + " — " + it.name) + '<br>Saldo no sistema: <b>' + n3(it.qty_on_hand) + " " + esc(it.unit) + "</b> (reservado: " + n3(it.reserved_qty) + ')</p><div id="msg"></div><div class="grid2">'
+      + A.select("tipo", "Tipo", [["ajuste", "Ajuste de inventário (informar a quantidade contada)"], ["saida", "Saída manual (perda, uso interno)"]], "ajuste", { blank: false, span: true })
+      + A.field("qty", "Quantidade contada", { mode: "decimal", required: true }) + A.field("reason", "Motivo (obrigatório)", { required: true }) + '</div>'
+      + '<p class="sub">Todo ajuste fica registrado com usuário, data e motivo. Lançamentos não são apagados.</p><div class="bar"><button class="btn p" id="save">Confirmar</button><button type="button" class="btn" id="close">Cancelar</button></div></form>');
+    $("#tipo").onchange = (e) => { d.querySelector('label[for="qty"]').firstChild.textContent = e.target.value === "ajuste" ? "Quantidade contada" : "Quantidade que saiu"; };
+    $("#mf").onsubmit = async (e) => {
+      e.preventDefault(); const form = e.target, v = A.values(form), er = {}, q0 = Number(String(v.qty).replace(",", ".")); $("#msg").innerHTML = "";
+      if (!Number.isFinite(q0) || q0 < 0 || v.qty === "") er.qty = "Informe um número válido."; if (v.tipo === "saida" && !(q0 > 0)) er.qty = "Informe quanto saiu (maior que zero)."; if (!v.reason) er.reason = "Informe o motivo.";
+      A.showErrors(form, er); if (Object.keys(er).length) return;
+      const delta = v.tipo === "ajuste" ? Math.round((q0 - Number(it.qty_on_hand)) * 1000) / 1000 : -q0;
+      if (delta === 0) return $("#msg").innerHTML = A.notice("wn", "A quantidade contada é igual ao saldo: não há o que ajustar.");
+      if (!confirm("Registrar " + (delta > 0 ? "+" : "") + n3(delta) + " " + it.unit + " no estoque desta peça?")) return; $("#save").disabled = true;
+      const { error } = await sb.from("stock_movements").insert({ item_id: it.id, kind: v.tipo, qty: delta, reason: v.reason, ref_type: v.tipo === "ajuste" ? "inventario" : "manual" });
+      $("#save").disabled = false; if (error) return $("#msg").innerHTML = A.notice("er", esc(A.humanError(error)));
+      d.close(); A.toast("Movimentação registrada."); refresh();
+    };
+  }
+
+  async function openHist(it) {
+    const { data } = await sb.from("stock_movements").select("*, work_orders(number)").eq("item_id", it.id).order("created_at", { ascending: false }).limit(200);
+    show('<h2>Histórico: ' + esc(it.sku + " — " + it.name) + '</h2>' + ((data || []).length ? '<div class="tw"><table><thead><tr><th>Data</th><th>Tipo</th><th class="n">Qtd</th><th class="n">Saldo após</th>' + (seeCost ? '<th class="n">Custo unit.</th>' : "") + '<th>Origem</th><th>Por</th></tr></thead><tbody>'
+      + data.map((m) => '<tr><td>' + esc(A.dt(m.created_at)) + '</td><td>' + esc(KINDS[m.kind]) + '</td><td class="n" style="color:' + (m.qty > 0 ? "var(--ok)" : "var(--er)") + '">' + (m.qty > 0 ? "+" : "") + n3(m.qty) + '</td><td class="n">' + n3(m.balance_after) + "</td>" + (seeCost ? '<td class="n">' + cost(m.unit_cost_cents) + "</td>" : "")
+        + '<td>' + (m.work_orders ? '<a href="os-detalhe.html?id=' + m.work_order_id + '">OS ' + A.pad(m.work_orders.number) + "</a>" : esc(m.ref_type || "—")) + (m.reason ? '<br><span class="sub">' + esc(m.reason) + "</span>" : "") + (m.document_ref ? '<br><span class="sub">Doc.: ' + esc(m.document_ref) + "</span>" : "") + '</td><td>' + esc(staff[m.created_by] ? staff[m.created_by].full_name : "—") + "</td></tr>").join("") + "</tbody></table></div>" : '<p class="sub">Sem movimentações.</p>')
+      + '<div class="bar"><button type="button" class="btn" id="close">Fechar</button></div>');
+  }
+
+  async function openSup() {
+    const { data } = await sb.from("suppliers").select("*").order("name");
+    const d = show('<h2>Fornecedores</h2>' + ((data || []).length ? '<ul>' + data.map((s) => "<li>" + esc(s.name) + (s.phone ? " · " + esc(A.fmt.phone(s.phone)) : "") + (s.active ? "" : " (inativo)") + (can("inventory:edit") ? ' <button class="link" data-s="' + s.id + '">Editar</button>' : "") + "</li>").join("") + "</ul>" : '<p class="sub">Nenhum fornecedor cadastrado.</p>')
+      + '<div class="bar">' + (can("inventory:create") ? '<button class="btn p" id="ns">+ Novo fornecedor</button>' : "") + '<button type="button" class="btn" id="close">Fechar</button></div>');
+    const byId = Object.fromEntries((data || []).map((s) => [s.id, s])); if ($("#ns")) $("#ns").onclick = () => editSup({});
+    d.querySelectorAll("[data-s]").forEach((b) => (b.onclick = () => editSup(byId[b.dataset.s])));
+  }
+  function editSup(s) {
+    const f = A.field, d = show('<form id="sf" novalidate><h2>' + (s.id ? "Editar fornecedor" : "Novo fornecedor") + '</h2><div id="msg"></div><div class="grid2">' + f("name", "Nome", { required: true, value: s.name, span: true }) + f("document", "CPF ou CNPJ", { value: A.fmt.doc(s.document), mode: "numeric" })
+      + f("phone", "Telefone", { value: s.phone, mode: "tel" }) + f("email", "E-mail", { type: "email", value: s.email }) + A.textarea("notes", "Observações", s.notes)
+      + (s.id ? '<label class="span2" style="display:flex;gap:10px;align-items:center;min-height:44px"><input type="checkbox" name="active" ' + (s.active ? "checked" : "") + '> Fornecedor ativo</label>' : "") + '</div><div class="bar"><button class="btn p">Salvar</button><button type="button" class="btn" id="close">Cancelar</button></div></form>');
+    $("#sf").onsubmit = async (e) => {
+      e.preventDefault(); const form = e.target, v = A.values(form), er = {}, doc = A.digits(v.document); if (!v.name) er.name = "Informe o nome."; if (doc && !(doc.length === 11 ? A.isCpf(doc) : doc.length === 14 ? A.isCnpj(doc) : false)) er.document = "CPF ou CNPJ inválido.";
+      if (v.email && !A.EMAIL_RE.test(v.email)) er.email = "E-mail inválido."; A.showErrors(form, er); if (Object.keys(er).length) return; const n = (x) => x || null;
+      const payload = { name: v.name, document: n(doc), phone: n(A.digits(v.phone)), email: n(v.email), notes: n(v.notes) }; if (s.id) payload.active = v.active === "on";
+      const res = s.id ? await sb.from("suppliers").update(payload).eq("id", s.id).select("id") : await sb.from("suppliers").insert(payload).select("id");
+      if (res.error) return res.error.code === "23505" ? A.showErrors(form, { name: "Já existe um fornecedor com este nome." }) : ($("#msg").innerHTML = A.notice("er", esc(A.humanError(res.error))));
+      A.toast("Fornecedor salvo."); openSup();
+    };
+  }
+  $("#sup").onclick = openSup; if ($("#new")) $("#new").onclick = () => openItem(null);
+  if ($("#ent")) $("#ent").onclick = () => openEntry(null);
+  refresh();
+})();
+</script></body></html>

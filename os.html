@@ -1,0 +1,77 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Hélio Mec - Oficina Mecânica</title><link rel="stylesheet" href="css/style.css"></head><body><div id="app"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script><script src="js/config.js"></script><script src="js/app.js"></script>
+<script>
+(async () => {
+  const A = App, { esc, $ } = A;
+  const ctx = await A.boot({ title: "Ordens de serviço", perm: "work_orders:view" }); const { sb, can, main, settings } = ctx;
+  const staff = await A.staffMap(sb);
+  const SIZE = 20, sp = new URLSearchParams(location.search);
+  const st = { q: "", status: sp.get("status") || "andamento", sort: "recentes", page: 1 };
+  const ENDED = ["concluida", "cancelada"];
+  const opts = '<option value="andamento">Em andamento</option><option value="encerradas">Histórico (concluídas e canceladas)</option><option value="todas">Todas</option>' + Object.entries(A.WO_STATUS).map(([k, v]) => '<option value="' + k + '">' + v[0] + '</option>').join("");
+  main.innerHTML = '<div class="head"><h1>Ordens de serviço</h1><div class="bar" style="margin:0"><button type="button" class="btn" id="hist">Histórico</button>' + (can("work_orders:create") ? '<button class="btn nova" id="new"><span class="mais" aria-hidden="true">+</span> Nova O.S.</button>' : "") + '</div></div>'
+    + '<form class="card filters" id="flt" role="search"><input id="q" placeholder="Nº da OS, placa ou cliente" aria-label="Buscar ordens de serviço"><select id="status" aria-label="Situação">' + opts + '</select>'
+    + '<select id="sort" aria-label="Ordenação"><option value="recentes">Mais recentes</option><option value="previsao">Previsão de entrega</option></select><button class="btn">Filtrar</button></form>'
+    + '<div class="card"><div id="list"></div><div id="pg"></div></div><dialog id="dlg"></dialog>';
+  $("#status").value = st.status;
+  const hb = $("#hist"), syncHist = () => { const on = st.status === "encerradas"; hb.textContent = on ? "← Em andamento" : "Histórico"; hb.setAttribute("aria-pressed", on); };
+  hb.onclick = () => { st.status = st.status === "encerradas" ? "andamento" : "encerradas"; st.page = 1; $("#status").value = st.status; syncHist(); load(); };
+  syncHist();
+  $("#flt").onsubmit = (e) => { e.preventDefault(); st.q = $("#q").value.replace(/[,()%*\\]/g, "").trim(); st.status = $("#status").value; st.sort = $("#sort").value; st.page = 1; syncHist(); load(); };
+
+  async function load() {
+    const L = $("#list"); L.innerHTML = '<p class="state" role="status">Carregando…</p>'; $("#pg").innerHTML = "";
+    let q = sb.from("work_orders").select("id,number,customer_name,vehicle_plate,vehicle_desc,status,expected_at,assigned_to", { count: "exact" });
+    if (st.status === "andamento") q = q.not("status", "in", "(concluida,cancelada)"); else if (st.status === "encerradas") q = q.in("status", ["concluida", "cancelada"]); else if (st.status !== "todas") q = q.eq("status", st.status);
+    if (st.q) {
+      const d = A.digits(st.q), pl = A.plate(st.q), parts = ["customer_name.ilike.%" + st.q + "%"];
+      if (d) parts.push("number.eq." + d); if (pl.length >= 3) parts.push("vehicle_plate.ilike.%" + pl + "%");
+      q = q.or(parts.join(","));
+    }
+    q = st.sort === "previsao" ? q.order("expected_at", { ascending: true, nullsFirst: false }) : q.order("number", { ascending: false });
+    const { data, count, error } = await q.range((st.page - 1) * SIZE, st.page * SIZE - 1);
+    if (error) { L.innerHTML = '<p class="state err" role="alert">Não foi possível carregar as ordens de serviço. Confira se a migração 0004 foi aplicada.</p>'; return; }
+    if (!data.length) { L.innerHTML = '<p class="state">' + (st.q ? "Nenhuma OS encontrada para essa busca." : (st.status === "encerradas" ? "Nenhuma OS encerrada ainda." : "Nenhuma ordem de serviço nesta situação.")) + "</p>"; return; }
+    L.innerHTML = '<div class="tw"><table><thead><tr><th>OS</th><th>Veículo</th><th>Cliente</th><th>Mecânico</th><th>Previsão</th><th>Status</th></tr></thead><tbody>'
+      + data.map((o) => { const late = o.expected_at && new Date(o.expected_at) < new Date() && !ENDED.includes(o.status);
+        return '<tr><td><a class="link" href="os-detalhe.html?id=' + o.id + '">OS ' + A.pad(o.number) + '</a></td><td>' + esc(o.vehicle_plate) + '<br><span class="sub">' + esc(o.vehicle_desc) + '</span></td><td>' + esc(o.customer_name) + '</td><td>' + esc(o.assigned_to && staff[o.assigned_to] ? staff[o.assigned_to].full_name : "—")
+          + '</td><td>' + esc(A.dt(o.expected_at, settings && settings.timezone)) + (late ? ' <span class="badge b-er"><span aria-hidden="true">✕</span>Atrasada</span>' : "") + '</td><td>' + A.sbadge(A.WO_STATUS, o.status) + "</td></tr>"; }).join("") + "</tbody></table></div>";
+    A.pager($("#pg"), { page: st.page, total: count, size: SIZE, go: (p) => { st.page = p; load(); } });
+  }
+
+  async function openNew() {
+    const { data: cs } = await sb.from("customers").select("id,name").eq("active", true).order("name").limit(1000);
+    const dlg = $("#dlg"), f = A.field, people = Object.values(staff).sort((a, b) => a.full_name.localeCompare(b.full_name, "pt-BR"));
+    dlg.innerHTML = '<form id="nf" novalidate><h2>Nova ordem de serviço</h2><div id="msg"></div><div class="grid2">'
+      + A.select("customer_id", "Cliente", (cs || []).map((c) => [c.id, c.name]), "", { required: true, blank: "Selecione…", span: true })
+      + A.select("vehicle_id", "Veículo", [], "", { required: true, blank: "Selecione o cliente primeiro", span: true })
+      + f("entry_km", "Quilometragem de entrada", { mode: "numeric" }) + f("expected_at", "Previsão de entrega", { type: "datetime-local" })
+      + A.select("assigned_to", "Mecânico responsável", people.map((p) => [p.id, p.full_name + " (" + p.role_name + ")"]), "", { blank: "Definir depois", span: true })
+      + A.textarea("complaint", "Reclamação relatada pelo cliente *", "") + '<p class="err span2" data-err="complaint" role="alert"></p></div>'
+      + '<div class="bar"><button class="btn p" id="save">Abrir O.S.</button><button type="button" class="btn" id="close">Cancelar</button></div></form>';
+    dlg.showModal(); $("#close").onclick = () => dlg.close();
+    $("#customer_id").onchange = async (e) => {
+      const sel = $("#vehicle_id"); if (!e.target.value) { sel.innerHTML = '<option value="">Selecione o cliente primeiro</option>'; return; }
+      const { data: vs } = await sb.from("vehicles").select("id,plate,brand,model,mileage_km").eq("customer_id", e.target.value).eq("active", true).order("plate");
+      sel.innerHTML = (vs && vs.length ? '<option value="">Selecione…</option>' : '<option value="">Este cliente não tem veículos ativos</option>')
+        + (vs || []).map((v) => '<option value="' + v.id + '" data-km="' + (v.mileage_km ?? "") + '">' + esc(v.plate + " — " + v.brand + " " + v.model) + "</option>").join("");
+    };
+    $("#vehicle_id").onchange = (e) => { const o = e.target.selectedOptions[0]; if (o && o.dataset.km) $("#entry_km").value = o.dataset.km; };
+    $("#nf").onsubmit = async (e) => {
+      e.preventDefault(); const form = e.target, v = A.values(form), er = {}; $("#msg").innerHTML = "";
+      if (!v.customer_id) er.customer_id = "Selecione o cliente."; if (!v.vehicle_id) er.vehicle_id = "Selecione o veículo.";
+      if (v.entry_km && !/^\d+$/.test(v.entry_km)) er.entry_km = "Informe a quilometragem em números inteiros.";
+      if (v.complaint.length < 3) er.complaint = "Descreva a reclamação do cliente.";
+      A.showErrors(form, er); if (Object.keys(er).length) return;
+      $("#save").disabled = true;
+      const { data, error } = await sb.from("work_orders").insert({ customer_id: v.customer_id, vehicle_id: v.vehicle_id, entry_km: v.entry_km ? +v.entry_km : null,
+        expected_at: v.expected_at ? new Date(v.expected_at).toISOString() : null, assigned_to: v.assigned_to || null, complaint: v.complaint }).select("id").single();
+      $("#save").disabled = false;
+      if (error) return $("#msg").innerHTML = A.notice("er", A.esc(A.humanError(error)));
+      location.href = "os-detalhe.html?id=" + data.id;
+    };
+  }
+  if ($("#new")) $("#new").onclick = openNew;
+  load();
+})();
+</script></body></html>

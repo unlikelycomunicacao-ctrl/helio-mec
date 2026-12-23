@@ -1,0 +1,137 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Hélio Mec - Oficina Mecânica</title><link rel="stylesheet" href="css/style.css"></head><body><div id="app"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script><script src="js/config.js"></script><script src="js/app.js"></script>
+<script>
+(async () => {
+  const A = App, { esc, $ } = A;
+  const ctx = await A.boot({ title: "Ordem de serviço", perm: "work_orders:view", nav: "os.html" }); const { sb, can, main, user, settings } = ctx;
+  const tz = settings && settings.timezone, id = new URLSearchParams(location.search).get("id");
+  if (!id) { main.innerHTML = A.notice("er", "OS não informada."); return; }
+  const staff = await A.staffMap(sb), who = (u) => (u && staff[u] ? staff[u].full_name : "—");
+  const STEPS = ["aberta", "em_diagnostico", "aguardando_aprovacao", "aguardando_execucao", "em_execucao", "em_inspecao_final", "pronta_para_entrega", "concluida"];
+  const KINDS = [["entrada", "Entrada do veículo"], ["defeito", "Defeito identificado"], ["peca", "Peça substituída"], ["final", "Serviço concluído"]];
+  const KL = Object.fromEntries(KINDS), uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
+
+  async function render() {
+    const { data: o } = await sb.from("work_orders").select("*").eq("id", id).maybeSingle();
+    if (!o) { main.innerHTML = A.notice("er", "OS não encontrada ou sem permissão de acesso."); return; }
+    const ended = ["concluida", "cancelada"].includes(o.status), canEdit = can("work_orders:edit") && !ended;
+    const [nx, qs, hs, ph, rc, pt, pc] = await Promise.all([
+      sb.from("wo_status_transitions").select("to_status").eq("from_status", o.status),
+      sb.from("quotes").select("id,number,revision,status,valid_until,discount_pct,approved_at,quote_items(id,kind,description,qty,unit_price_cents,decision,stock_item_id)").eq("work_order_id", id).order("number"),
+      sb.from("wo_status_history").select("*").eq("work_order_id", id).order("changed_at", { ascending: false }),
+      can("attachments:view") ? sb.from("work_order_photos").select("*").eq("work_order_id", id).is("removed_at", null).order("created_at") : Promise.resolve({ data: [] }),
+      can("finance:view") ? sb.from("receivables_view").select("id,installment_no,installments_total,due_date,original_cents,discount_cents,interest_cents,balance_cents,status").eq("work_order_id", id).order("installment_no") : Promise.resolve({ data: [] }),
+      sb.from("work_order_parts").select("*").eq("work_order_id", id).order("created_at"),
+      can("finance:view") ? sb.rpc("wo_parts_cost_cents", { p_wo: id }) : Promise.resolve({ data: null })]);
+    const quotes = qs.data || [], hist = hs.data || [], photos = ph.data || [], recv = rc.data || [], parts = pt.data || [], partsCost = pc.data;
+    const billed = recv.filter((r) => r.status !== "cancelada").reduce((a, r) => a + r.original_cents - r.discount_cents + r.interest_cents, 0);
+    const idx = STEPS.indexOf(o.status === "aguardando_pecas" ? "aguardando_execucao" : o.status);
+    const steps = o.status === "cancelada" ? "" : '<div class="steps" aria-label="Etapas">' + STEPS.map((s, i) => '<span class="step ' + (i < idx ? "done" : i === idx ? "on" : "") + '">' + (i < idx ? "✓ " : "") + A.WO_STATUS[s][0] + "</span>").join("") + "</div>";
+    const approved = [], refused = []; let authorized = 0;
+    quotes.forEach((q) => { let base = 0; (q.quote_items || []).forEach((i) => { const it = { ...i, q };
+      if (i.decision === "aprovado") { approved.push(it); base += A.lineCents(i.qty, i.unit_price_cents); } else if (i.decision === "recusado") refused.push(it); });
+      authorized += A.netCents(base, q.discount_pct); });
+    const row = (i) => '<tr><td>' + (i.kind === "servico" ? "Serviço" : "Peça") + '</td><td>' + esc(i.description) + '<br><span class="sub">Orçamento Nº ' + A.pad(i.q.number) + '</span></td><td class="n">' + Number(i.qty).toLocaleString("pt-BR") + '</td><td class="n">' + A.brl(A.lineCents(i.qty, i.unit_price_cents)) + '</td></tr>';
+    const PART_ST = { reservada: ["Reservada", "wn", "!"], consumida: ["Baixada", "ok", "✓"], liberada: ["Liberada", "nt", "○"], devolvida: ["Devolvida", "nt", "○"] };
+    const used = new Set(parts.filter((x) => ["reservada", "consumida"].includes(x.status) && x.quote_item_id).map((x) => x.quote_item_id));
+    const pendingParts = approved.filter((i) => i.stock_item_id && !used.has(i.id));
+    const people = Object.values(staff).sort((a, b) => a.full_name.localeCompare(b.full_name, "pt-BR"));
+    const nextOpts = (nx.data || []).map((t) => '<option value="' + t.to_status + '">' + A.WO_STATUS[t.to_status][0] + "</option>").join("");
+    const urls = {}; if (photos.length) { const { data: su } = await sb.storage.from("os-fotos").createSignedUrls(photos.map((p) => p.path), 3600); (su || []).forEach((s) => (urls[s.path] = s.signedUrl)); }
+    const expLocal = o.expected_at ? new Date(new Date(o.expected_at) - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16) : "";
+
+    main.innerHTML = '<div class="head"><div><h1>OS ' + A.pad(o.number) + ' · ' + esc(o.vehicle_plate) + '</h1><span class="sub">' + esc(o.vehicle_desc) + ' · ' + esc(o.customer_name) + ' · entrada ' + esc(A.dt(o.entry_at, tz)) + (o.entry_km != null ? " · " + A.fmt.km(o.entry_km) : "") + '</span></div>' + A.sbadge(A.WO_STATUS, o.status) + '</div>' + steps
+      + '<div class="card"><h2>Reclamação do cliente</h2><p style="margin:0">' + esc(o.complaint) + '</p></div>'
+      + '<div class="g2"><div class="card"><h2>Status</h2>' + (ended ? '<p class="sub">OS encerrada: não pode mais ser alterada.' + (o.delivered_at ? " Entregue em " + esc(A.dt(o.delivered_at, tz)) + "." : "") + '</p>'
+          : (can("work_orders:edit") ? '<div class="fld"><label for="nst">Mudar para</label><select id="nst"><option value="">Selecione…</option>' + nextOpts + '</select></div><div class="fld"><label for="rsn">Motivo</label><input id="rsn" placeholder="Obrigatório para peças em espera e cancelamento"></div><button class="btn p" id="chg">Mudar status</button>' : '<p class="sub">Sem permissão para mudar o status.</p>'))
+        + (o.completed_at ? '<p class="sub">Conclusão técnica: ' + esc(A.dt(o.completed_at, tz)) + '</p>' : "") + '</div>'
+      + '<form class="card" id="tf" novalidate><h2>Dados técnicos</h2>' + A.textarea("diagnosis", "Diagnóstico técnico", o.diagnosis) + A.textarea("internal_notes", "Observações internas", o.internal_notes) + A.textarea("customer_notes", "Observações para o cliente", o.customer_notes)
+        + '<div class="grid2">' + A.field("expected_at", "Previsão de entrega", { type: "datetime-local", value: expLocal }) + A.select("assigned_to", "Mecânico responsável", people.map((p) => [p.id, p.full_name + " (" + p.role_name + ")"]), o.assigned_to, { blank: "Não definido" }) + '</div>'
+        + '<button class="btn p" ' + (canEdit ? "" : "disabled") + '>Salvar dados</button></form></div>'
+      + '<div class="card"><div class="head"><h2 style="margin:0">Orçamentos e itens autorizados</h2>' + (can("quotes:create") && !ended ? '<button class="btn" id="nq">Novo orçamento</button>' : "") + '</div>'
+        + (quotes.length ? '<ul>' + quotes.map((q) => { const sub = (q.quote_items || []).filter((i) => !q.approved_at || i.decision === "aprovado").reduce((a, i) => a + A.lineCents(i.qty, i.unit_price_cents), 0); return '<li><a class="link" href="orcamento.html?id=' + q.id + '">Orçamento Nº ' + A.pad(q.number) + (q.revision > 1 ? " (rev. " + q.revision + ")" : "") + '</a> ' + A.sbadge(A.Q_STATUS, q.status) + ' <span class="sub">' + A.brl(A.netCents(sub, q.discount_pct)) + "</span></li>"; }).join("") + "</ul>" : '<p class="sub">Nenhum orçamento vinculado a esta OS.</p>')
+        + '<h2 style="margin-top:14px">Autorizados pelo cliente</h2>' + (approved.length ? '<div class="tw"><table><thead><tr><th>Tipo</th><th>Item</th><th class="n">Qtd</th><th class="n">Valor</th></tr></thead><tbody>' + approved.map(row).join("") + '</tbody></table></div><div class="tot big"><span>Total autorizado (com desconto)</span><span>' + A.brl(authorized) + '</span></div>' : '<p class="sub">Nenhum item aprovado ainda. A execução só começa com ao menos um item aprovado.</p>')
+        + (refused.length ? '<h2 style="margin-top:14px">Recusados pelo cliente</h2><ul>' + refused.map((i) => "<li>" + esc(i.description) + ' <span class="badge b-er"><span aria-hidden="true">✕</span>Recusado</span></li>').join("") + '</ul><p class="sub">Itens recusados não podem ser executados como autorizados.</p>' : "") + '</div>'
+      + (can("attachments:view") ? '<div class="card"><h2>Fotos e anexos</h2>' + (can("attachments:create") && !ended ? '<form id="pf" class="filters" style="margin-bottom:12px"><select id="pk" aria-label="Tipo da foto">' + KINDS.map(([k, l]) => '<option value="' + k + '">' + l + '</option>').join("") + '</select><input id="pc" placeholder="Legenda (opcional)" aria-label="Legenda"><input id="pfile" type="file" accept="image/*" aria-label="Foto"><button class="btn p" id="pup">Enviar foto</button></form>' : "")
+        + (photos.length ? '<div class="photos">' + photos.map((p) => '<figure>' + (urls[p.path] ? '<a href="' + esc(urls[p.path]) + '" target="_blank" rel="noopener"><img src="' + esc(urls[p.path]) + '" alt="' + esc(KL[p.kind] + (p.caption ? ": " + p.caption : "")) + '" loading="lazy"></a>' : '<div class="state">Indisponível</div>')
+          + '<figcaption><b>' + esc(KL[p.kind]) + '</b>' + (p.caption ? " — " + esc(p.caption) : "") + '<br>' + esc(A.dt(p.created_at, tz)) + ' · ' + esc(who(p.uploaded_by)) + (can("attachments:delete") ? ' <button class="link" data-rm="' + p.id + '">Remover</button>' : "") + '</figcaption></figure>').join("") + '</div>' : '<p class="sub">Nenhuma foto enviada.</p>')
+        + '<p class="sub">Fotos ficam em armazenamento privado, com link temporário. Aceitas: JPG, PNG e WebP.</p></div>' : "")
+      + '<div class="card"><div class="head"><h2 style="margin:0">Peças do estoque</h2>' + (can("work_orders:edit") && !ended ? '<div class="bar" style="margin:0">' + (pendingParts.length ? '<button class="btn p" id="rap">Reservar peças aprovadas (' + pendingParts.length + ')</button>' : "") + (can("quotes:create") ? '<button class="btn" id="ap">Incluir peça (nova aprovação)</button>' : "") + '</div>' : "") + '</div>'
+        + (parts.length ? '<div class="tw"><table><thead><tr><th>Peça</th><th class="n">Qtd</th><th class="n">Preço un.</th><th>Situação</th><th></th></tr></thead><tbody>' + parts.map((x) => "<tr><td>" + esc(x.item_name) + '</td><td class="n">' + Number(x.qty).toLocaleString("pt-BR", { maximumFractionDigits: 3 }) + " " + esc(x.unit) + '</td><td class="n">' + A.brl(x.unit_price_cents) + "</td><td>" + A.sbadge(PART_ST, x.status) + '</td><td class="n">'
+          + (can("work_orders:edit") && !ended ? (x.status === "reservada" ? '<button class="link" data-pc="' + x.id + '">Dar baixa</button> <button class="link" data-pl="' + x.id + '">Liberar</button>' : x.status === "consumida" ? '<button class="link" data-pr="' + x.id + '">Devolver</button>' : "") : "") + "</td></tr>").join("") + "</tbody></table></div>" : '<p class="sub">Nenhuma peça do estoque nesta OS.</p>')
+        + (partsCost != null && can("finance:view") ? '<div class="tot"><span>Custo das peças já baixadas (custo médio)</span><span>' + A.brl(partsCost) + '</span></div><div class="tot big"><span>Margem bruta estimada da OS</span><span>' + A.brl(authorized - partsCost) + '</span></div><p class="sub">Total autorizado − custo das peças. Não inclui mão de obra nem despesas fixas.</p>' : "")
+        + '<p class="sub">Toda peça precisa estar <b>aprovada pelo cliente</b> em um orçamento antes de ser reservada. Para incluir uma peça, crie um orçamento complementar: depois da aprovação, o valor soma ao total cobrado da OS. Reservar separa a peça sem tirar do saldo; dar baixa registra a saída do estoque.</p></div><dialog id="pd"></dialog>'
+      + (can("finance:view") ? '<div class="card"><div class="head"><h2 style="margin:0">Financeiro</h2>' + (authorized > billed && can("finance:create") && ["em_inspecao_final", "pronta_para_entrega", "concluida"].includes(o.status) ? '<button class="btn" id="gc">' + (billed > 0 ? "Gerar cobrança complementar" : "Gerar cobrança") + '</button>' : "") + '</div>'
+        + (recv.length ? '<div class="tw"><table><thead><tr><th>Parcela</th><th>Vencimento</th><th class="n">Valor</th><th class="n">Saldo</th><th>Situação</th></tr></thead><tbody>' + recv.map((r) => "<tr><td>" + r.installment_no + "/" + r.installments_total + "</td><td>" + esc(r.due_date.split("-").reverse().join("/")) + '</td><td class="n">' + A.brl(r.original_cents - r.discount_cents + r.interest_cents) + '</td><td class="n">' + A.brl(r.balance_cents) + "</td><td>" + A.sbadge(A.FIN_STATUS, r.status) + "</td></tr>").join("") + '</tbody></table></div><p class="sub"><a href="receber.html">Registrar recebimento em Contas a receber</a></p>'
+          : '<p class="sub">Cobrança ainda não gerada. Fica disponível a partir da inspeção final e usa o total autorizado pelo cliente (' + A.brl(authorized) + "). A entrega do veículo exige a cobrança gerada e paga, salvo autorização do gerente.</p>") + '</div><dialog id="fd"></dialog>' : "")
+      + '<div class="card"><h2>Histórico de status</h2>' + (hist.length ? '<ul>' + hist.map((h) => "<li>" + esc(A.dt(h.changed_at, tz)) + " — " + esc(who(h.changed_by)) + ": " + esc((A.WO_STATUS[h.from_status] || [h.from_status || "Abertura"])[0]) + " → " + esc((A.WO_STATUS[h.to_status] || [h.to_status])[0]) + (h.reason ? ' <span class="sub">(' + esc(h.reason) + ")</span>" : "") + "</li>").join("") + "</ul>" : '<p class="sub">Sem mudanças de status ainda. Aberta por ' + esc(who(o.opened_by)) + ".</p>") + '</div>';
+
+    if ($("#chg")) $("#chg").onclick = async () => {
+      const to = $("#nst").value; if (!to) return A.toast("Escolha o novo status.");
+      if (to === "cancelada" && !confirm("Cancelar esta OS? Ela ficará encerrada e não poderá mais ser alterada.")) return;
+      if (to === "concluida" && !confirm("Registrar a entrega do veículo? A OS ficará encerrada.")) return;
+      const { data, error } = await sb.from("work_orders").update({ status: to, status_reason: $("#rsn").value.trim() || null }).eq("id", id).select("id");
+      if (error) return A.toast(A.humanError(error)); if (!data.length) return A.toast("Sem permissão para esta mudança.");
+      A.toast("Status atualizado."); render();
+    };
+    $("#tf").onsubmit = async (e) => {
+      e.preventDefault(); const v = A.values(e.target);
+      const { data, error } = await sb.from("work_orders").update({ diagnosis: v.diagnosis || null, internal_notes: v.internal_notes || null, customer_notes: v.customer_notes || null,
+        expected_at: v.expected_at ? new Date(v.expected_at).toISOString() : null, assigned_to: v.assigned_to || null }).eq("id", id).select("id");
+      if (error) return A.toast(A.humanError(error)); if (!data.length) return A.toast("Nenhuma alteração salva (sem permissão)."); A.toast("Dados salvos."); render();
+    };
+    if ($("#nq")) $("#nq").onclick = async () => {
+      const { data, error } = await sb.from("quotes").insert({ work_order_id: id, customer_id: o.customer_id, vehicle_id: o.vehicle_id }).select("id").single();
+      if (error) return A.toast(A.humanError(error)); location.href = "orcamento.html?id=" + data.id;
+    };
+    const rpcDo = async (name, args, msg) => { const { error } = await sb.rpc(name, args); if (error) return A.toast(A.humanError(error)); A.toast(msg); render(); };
+    main.querySelectorAll("[data-pc]").forEach((b) => (b.onclick = () => { if (confirm("Dar baixa desta peça no estoque?")) rpcDo("consume_part", { p_part: b.dataset.pc }, "Baixa registrada."); }));
+    main.querySelectorAll("[data-pl]").forEach((b) => (b.onclick = () => rpcDo("release_part", { p_part: b.dataset.pl }, "Reserva liberada.")));
+    main.querySelectorAll("[data-pr]").forEach((b) => (b.onclick = () => { const r = prompt("Motivo da devolução ao estoque (obrigatório):"); if (r && r.trim()) rpcDo("return_part", { p_part: b.dataset.pr, p_reason: r.trim() }, "Peça devolvida ao estoque."); }));
+    if ($("#rap")) $("#rap").onclick = () => { if (confirm("Reservar as peças dos itens aprovados do orçamento?")) rpcDo("reserve_approved_parts", { p_wo: id }, "Peças reservadas."); };
+    if ($("#ap")) $("#ap").onclick = async () => {
+      const { data: opts } = await sb.rpc("list_stock_options"), d = $("#pd"), list = opts || [];
+      d.innerHTML = '<form id="pf2" novalidate><h2>Incluir peça na OS</h2><p class="sub">A peça entra em um orçamento complementar. O cliente precisa aprovar antes de a peça ser reservada e baixada do estoque, e o valor soma ao total cobrado da OS.</p><div id="pmsg"></div><div class="grid2">'
+        + A.partPickerHtml("pitem", "Peça", { span: true, blank: "Selecione a peça…" }) + A.field("pqty", "Quantidade", { mode: "decimal", required: true, value: "1" }) + A.field("pprice", "Preço unitário (R$)", { mode: "decimal" })
+        + '</div><div class="bar"><button class="btn p" id="psave">Criar orçamento complementar</button><button type="button" class="btn" id="px">Cancelar</button></div></form>';
+      d.showModal(); $("#px").onclick = () => d.close(); A.bindPartPicker("pitem", list, { blank: "Selecione a peça…" });
+      $("#pitem").onchange = (e) => { const o = list.find((x) => x.id === e.target.value); if (o) $("#pprice").value = (o.price_cents / 100).toFixed(2).replace(".", ","); };
+      $("#pf2").onsubmit = async (e) => { e.preventDefault(); const v = A.values(e.target), er = {}, q = A.parseQty(v.pqty), pr = v.pprice ? A.parseBRL(v.pprice) : null;
+        if (!v.pitem) er.pitem = "Escolha a peça."; if (q == null) er.pqty = "Informe uma quantidade maior que zero."; if (v.pprice && pr == null) er.pprice = "Preço inválido."; A.showErrors(e.target, er); if (Object.keys(er).length) return; $("#psave").disabled = true;
+        const { data, error } = await sb.rpc("add_part_to_quote", { p_wo: id, p_item: v.pitem, p_qty: q, p_price: pr });
+        $("#psave").disabled = false; if (error) return ($("#pmsg").innerHTML = A.notice("er", esc(A.humanError(error))));
+        A.toast("Orçamento complementar criado. Envie para aprovação do cliente."); location.href = "orcamento.html?id=" + data; };
+    };
+    if ($("#gc")) $("#gc").onclick = () => {
+      const d = $("#fd"); d.innerHTML = '<form id="gf" novalidate><h2>Gerar cobrança</h2><p>' + (billed > 0 ? 'Já cobrado: <b>' + A.brl(billed) + '</b><br>' : "") + 'Valor a cobrar agora: <b>' + A.brl(authorized - billed) + '</b></p><div class="grid2">'
+        + A.select("inst", "Parcelas", Array.from({ length: 12 }, (_, i) => [String(i + 1), i === 0 ? "À vista (1x)" : i + 1 + "x"]), "1", { blank: false }) + A.field("first", "Primeiro vencimento", { type: "date", value: A.today() })
+        + '</div><p class="sub">Parcelas mensais (30 dias) e de valores iguais.</p><div class="bar"><button class="btn p" id="gsave">Gerar</button><button type="button" class="btn" id="gx">Cancelar</button></div></form>';
+      d.showModal(); $("#gx").onclick = () => d.close();
+      $("#gf").onsubmit = async (e) => { e.preventDefault(); const v = A.values(e.target); if (!v.first) return A.toast("Informe o primeiro vencimento."); $("#gsave").disabled = true;
+        const { error } = await sb.rpc("create_receivables_for_wo", { p_wo: id, p_installments: +v.inst, p_first_due: v.first, p_interval: 30 });
+        if (error) { $("#gsave").disabled = false; return A.toast(A.humanError(error)); } d.close(); A.toast("Cobrança gerada."); render(); };
+    };
+    if ($("#pf")) $("#pf").onsubmit = async (e) => {
+      e.preventDefault(); const file = $("#pfile").files[0]; if (!file) return A.toast("Escolha uma foto.");
+      $("#pup").disabled = true; $("#pup").textContent = "Enviando…";
+      try {
+        const head = new Uint8Array(await file.slice(0, 12).arrayBuffer()), hx = [...head].map((b) => b.toString(16).padStart(2, "0")).join("");
+        const real = hx.startsWith("ffd8ff") || hx.startsWith("89504e47") || (hx.startsWith("52494646") && hx.slice(16, 24) === "57454250");
+        if (!real) throw new Error("O arquivo não é uma imagem JPG, PNG ou WebP válida.");
+        const bmp = await createImageBitmap(file), sc = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+        const cv = document.createElement("canvas"); cv.width = Math.round(bmp.width * sc); cv.height = Math.round(bmp.height * sc); cv.getContext("2d").drawImage(bmp, 0, 0, cv.width, cv.height);
+        const blob = await new Promise((r) => cv.toBlob(r, "image/jpeg", 0.85)); if (!blob || blob.size > 5242880) throw new Error("Imagem grande demais (limite de 5 MB).");
+        const path = id + "/" + uid() + ".jpg", up = await sb.storage.from("os-fotos").upload(path, blob, { contentType: "image/jpeg" }); if (up.error) throw up.error;
+        const ins = await sb.from("work_order_photos").insert({ work_order_id: id, kind: $("#pk").value, caption: $("#pc").value.trim() || null, path, uploaded_by: user.id }); if (ins.error) throw ins.error;
+        A.toast("Foto enviada."); render();
+      } catch (err) { A.toast(A.humanError(err)); $("#pup").disabled = false; $("#pup").textContent = "Enviar foto"; }
+    };
+    main.querySelectorAll("[data-rm]").forEach((b) => (b.onclick = async () => {
+      if (!confirm("Remover esta foto da galeria? O arquivo é mantido no arquivo morto.")) return;
+      const { error } = await sb.from("work_order_photos").update({ removed_at: new Date().toISOString(), removed_by: user.id }).eq("id", b.dataset.rm);
+      if (error) return A.toast(A.humanError(error)); render();
+    }));
+  }
+  render();
+})();
+</script></body></html>

@@ -1,0 +1,93 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Hélio Mec - Oficina Mecânica</title><link rel="stylesheet" href="css/style.css"></head><body><div id="app"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script><script src="js/config.js"></script><script src="js/app.js"></script>
+<script>
+(async () => {
+  const A = App, { esc, $ } = A;
+  const ctx = await A.boot({ title: "Orçamento", perm: "quotes:view", nav: "orcamentos.html" }); const { sb, can, main, settings } = ctx;
+  const tz = settings && settings.timezone, id = new URLSearchParams(location.search).get("id"), staff = await A.staffMap(sb);
+  if (!id) { main.innerHTML = A.notice("er", "Orçamento não informado."); return; }
+  const CH = [["presencial", "Presencial"], ["telefone", "Telefone"], ["whatsapp", "WhatsApp (resposta do cliente)"], ["email", "E-mail"], ["outro", "Outro"]], CHL = Object.fromEntries(CH);
+  const dbr = (d) => d.split("-").reverse().join("/");
+
+  async function render() {
+    const { data: q } = await sb.from("quotes").select("*, work_orders(number,status)").eq("id", id).maybeSingle();
+    if (!q) { main.innerHTML = A.notice("er", "Orçamento não encontrado ou sem permissão de acesso."); return; }
+    const { data: it } = await sb.from("quote_items").select("*").eq("quote_id", id).order("position").order("created_at"); const items = it || [];
+    const draft = q.status === "rascunho", canEdit = can("quotes:edit"), woEnded = q.work_orders && ["concluida", "cancelada"].includes(q.work_orders.status);
+    const stockOpts = draft && canEdit ? ((await sb.rpc("list_stock_options")).data || []) : [];
+    const sub = items.reduce((a, i) => a + A.lineCents(i.qty, i.unit_price_cents), 0), appr = items.filter((i) => i.decision === "aprovado").reduce((a, i) => a + A.lineCents(i.qty, i.unit_price_cents), 0);
+    const base = q.approved_at ? appr : sub, disc = base - A.netCents(base, q.discount_pct), total = A.netCents(base, q.discount_pct);
+    const expired = A.isExpired(q), lim = Number(settings && settings.discount_limit_pct || 0), over = Number(q.discount_pct) > lim && !can("finance:approve_discount");
+    const deciding = q.status === "aguardando_aprovacao" && canEdit && !expired;
+    const wo = settings || {};
+
+    const meta = draft && canEdit ? '<form class="card no-print" id="mf" novalidate><h2>Dados do orçamento</h2><div class="grid2">' + A.field("valid_until", "Validade", { type: "date", value: q.valid_until }) + A.field("discount_pct", "Desconto (%)", { mode: "decimal", value: String(q.discount_pct).replace(".", ","), hint: "Limite sem autorização: " + lim.toLocaleString("pt-BR") + "%" })
+        + A.textarea("preliminary_diagnosis", "Diagnóstico preliminar", q.preliminary_diagnosis) + A.textarea("payment_terms", "Condições de pagamento", q.payment_terms) + A.textarea("notes", "Observações", q.notes) + '</div><button class="btn p">Salvar dados</button></form>'
+      : '<div class="card"><div class="grid2"><div><b>Validade:</b> ' + esc(dbr(q.valid_until)) + (expired ? ' <span class="badge b-er"><span aria-hidden="true">✕</span>Vencida</span>' : "") + '<br><b>Desconto:</b> ' + Number(q.discount_pct).toLocaleString("pt-BR") + '%<br><b>Pagamento:</b> ' + esc(q.payment_terms || "—") + '</div><div><b>Diagnóstico preliminar:</b><br>' + esc(q.preliminary_diagnosis || "—") + '<br><b>Observações:</b> ' + esc(q.notes || "—") + '</div></div></div>';
+
+    const head = '<tr>' + (deciding ? '<th>Cliente aprovou</th>' : "") + '<th>Tipo</th><th>Descrição</th><th class="n">Qtd</th><th class="n">Unitário</th><th class="n">Subtotal</th>' + (!draft ? '<th>Decisão</th>' : (canEdit ? '<th class="no-print"></th>' : "")) + '</tr>';
+    const rows = items.map((i) => '<tr>' + (deciding ? '<td><input type="checkbox" data-ap="' + i.id + '" aria-label="Aprovar ' + esc(i.description) + '"></td>' : "") + '<td>' + (i.kind === "servico" ? "Serviço" : "Peça") + '</td><td>' + esc(i.description) + '</td><td class="n">' + Number(i.qty).toLocaleString("pt-BR") + '</td><td class="n">' + A.brl(i.unit_price_cents) + '</td><td class="n">' + A.brl(A.lineCents(i.qty, i.unit_price_cents)) + '</td>'
+      + (!draft ? '<td>' + (i.decision === "aprovado" ? '<span class="badge b-ok"><span aria-hidden="true">✓</span>Aprovado</span>' : i.decision === "recusado" ? '<span class="badge b-er"><span aria-hidden="true">✕</span>Recusado</span>' : '<span class="badge b-nt"><span aria-hidden="true">○</span>Pendente</span>') + '</td>' : (canEdit ? '<td class="no-print"><button class="link" data-del="' + i.id + '">Remover</button></td>' : "")) + '</tr>').join("");
+    const add = draft && canEdit ? '<form id="af" class="filters no-print" style="margin-top:10px;grid-template-columns:1fr" novalidate><div class="grid2">' + (stockOpts.length ? A.partPickerHtml("isi", "Peça do estoque (opcional)", { span: true, blank: "Nenhuma (digitar manualmente)" }) + '<p class="sub span2" id="ihint" aria-live="polite"></p>' : "") + '<div class="fld"><label for="ik">Tipo</label><select id="ik"><option value="servico">Serviço (mão de obra)</option><option value="peca">Peça</option></select></div>' + A.field("idesc", "Descrição", { required: true })
+        + A.field("iqty", "Quantidade", { mode: "decimal", value: "1" }) + A.field("iprice", "Valor unitário (R$)", { mode: "decimal" }) + '</div><div><button class="btn p">Adicionar item</button></div></form>' : "";
+
+    const dec = q.approved_at ? '<div class="notice n-ok" role="status">Decisão do cliente registrada em ' + esc(A.dt(q.approved_at, tz)) + ' · canal: ' + esc(CHL[q.approval_channel] || "—") + ' · registrada por ' + esc(staff[q.approved_by] ? staff[q.approved_by].full_name : "—") + (q.approval_note ? '<br>Observação: ' + esc(q.approval_note) : "") + '</div>' : "";
+    const actions = [];
+    if (draft && canEdit) actions.push('<button class="btn p" id="send">Enviar para aprovação</button>');
+    if (q.status === "aguardando_aprovacao" && canEdit) actions.push('<button class="btn" id="reopen">Reabrir para edição</button>');
+    if ((["rejeitado", "expirado"].includes(q.status) || expired) && can("quotes:create") && !woEnded) actions.push('<button class="btn" id="rev">Nova revisão (copiar itens)</button>');
+    if (["aprovado", "parcialmente_aprovado"].includes(q.status) && !q.work_order_id && can("work_orders:create")) actions.push('<button class="btn p" id="toWo">Abrir O.S. a partir deste orçamento</button>');
+    if (["aprovado", "parcialmente_aprovado", "convertido"].includes(q.status) && q.work_order_id && !woEnded && can("quotes:create")) actions.push('<button class="btn p" id="comp">Criar orçamento complementar</button>');
+    actions.push('<button class="btn" id="prt">Imprimir / salvar em PDF</button>', '<button class="btn" id="cp">Copiar mensagem para WhatsApp</button>');
+
+    const decPanel = deciding ? '<div class="card no-print"><h2>Registrar decisão do cliente</h2><p class="sub">Marque os itens que o cliente aprovou. Enviar a mensagem não conta como aprovação: só vale o que for registrado aqui.</p><div class="grid2"><div class="fld"><label for="ch">Canal da decisão</label><select id="ch">' + CH.map(([k, l]) => '<option value="' + k + '">' + l + "</option>").join("") + '</select></div>' + A.field("dn", "Observação (opcional)") + '</div><div class="bar"><button class="btn" id="all">Aprovar todos</button><button class="btn p" id="dec">Registrar decisão</button></div></div>'
+      : (q.status === "aguardando_aprovacao" && expired ? A.notice("wn", "Validade vencida: crie uma nova revisão para registrar a decisão.") : "");
+
+    main.innerHTML = '<div class="print-only"><h2>' + esc(wo.trade_name || wo.legal_name || wo.system_name || "") + '</h2><p>' + esc([wo.cnpj ? "CNPJ " + A.fmt.doc(wo.cnpj) : "", A.fmt.phone(wo.phone || ""), wo.email || "", wo.address || ""].filter(Boolean).join(" · ")) + '</p></div>'
+      + '<div class="head"><div><h1>Orçamento Nº ' + A.pad(q.number) + (q.revision > 1 ? " (rev. " + q.revision + ")" : "") + '</h1><span class="sub">' + esc(q.customer_name) + " · " + esc(q.vehicle_plate) + " " + esc(q.vehicle_desc) + (q.work_orders ? ' · <a href="os-detalhe.html?id=' + q.work_order_id + '">OS ' + A.pad(q.work_orders.number) + "</a>" : "") + '</span></div>' + A.sbadge(A.Q_STATUS, expired ? "expirado" : q.status) + '</div>'
+      + dec + (["aprovado", "parcialmente_aprovado", "convertido"].includes(q.status) && q.work_order_id && !woEnded ? A.notice("wn", "Este orçamento já foi decidido e não pode ser alterado. Para incluir peças ou serviços, crie um <b>orçamento complementar</b>: o cliente aprova de novo e o valor soma ao total da OS.") : "") + meta + '<div class="card"><h2>Itens</h2>' + (items.length ? '<div class="tw"><table><thead>' + head + '</thead><tbody>' + rows + '</tbody></table></div>' : '<p class="sub">Nenhum item adicionado.</p>') + add
+      + '<div style="margin-top:12px"><div class="tot"><span>Subtotal' + (q.approved_at ? " dos itens aprovados" : "") + '</span><span>' + A.brl(base) + '</span></div><div class="tot"><span>Desconto (' + Number(q.discount_pct).toLocaleString("pt-BR") + '%)</span><span>− ' + A.brl(disc) + '</span></div><div class="tot big"><span>Total</span><span>' + A.brl(total) + '</span></div></div>'
+      + (over ? '<div style="margin-top:8px">' + A.notice("wn", "Desconto acima do limite: o salvamento exige a autorização de um gerente.") + "</div>" : "") + '</div>'
+      + decPanel + '<div class="bar no-print">' + actions.join("") + "</div>";
+
+    const run = async (fn, okMsg) => { try { const r = await fn(); if (r && r.error) throw r.error; if (okMsg) A.toast(okMsg); await render(); } catch (e) { A.toast(A.humanError(e)); } };
+    if ($("#mf")) $("#mf").onsubmit = (e) => { e.preventDefault(); const v = A.values(e.target), d = Number(String(v.discount_pct || "0").replace(",", "."));
+      if (!(d >= 0 && d <= 100)) return A.toast("Desconto deve estar entre 0 e 100."); if (!v.valid_until) return A.toast("Informe a validade.");
+      run(() => sb.from("quotes").update({ valid_until: v.valid_until, discount_pct: d, preliminary_diagnosis: v.preliminary_diagnosis || null, payment_terms: v.payment_terms || null, notes: v.notes || null }).eq("id", id), "Dados salvos."); };
+    if ($("#isi")) A.bindPartPicker("isi", stockOpts, { allowNone: true, blank: "Nenhuma (digitar manualmente)" });
+    const hint = () => { const h = $("#ihint"); if (!h) return; const o = stockOpts.find((x) => x.id === $("#isi").value); if (!o) { h.textContent = ""; return; }
+      const pr = A.parseBRL($("#iprice").value); let t = "Preço de venda cadastrado: " + A.brl(o.price_cents);
+      if (o.avg_cost_cents != null) { const c = Math.round(Number(o.avg_cost_cents)); t += " · Custo médio: " + A.brl(c);
+        if (pr != null && pr > 0 && c > 0) t += pr < c ? " · ⚠ Preço abaixo do custo (prejuízo de " + A.brl(c - pr) + " por unidade)" : " · Margem neste preço: " + (((pr - c) / pr) * 100).toLocaleString("pt-BR", { maximumFractionDigits: 1 }) + "%"; }
+      h.textContent = t; };
+    if ($("#isi")) { $("#isi").onchange = (e) => { const o = stockOpts.find((x) => x.id === e.target.value);
+        if (o) { $("#ik").value = "peca"; $("#idesc").value = o.name; $("#iprice").value = (o.price_cents / 100).toFixed(2).replace(".", ","); if (!(o.price_cents > 0)) A.toast("Esta peça está sem preço de venda. Defina o preço no Estoque."); } hint(); };
+      $("#iprice").oninput = hint; }
+    if ($("#af")) $("#af").onsubmit = (e) => { e.preventDefault(); const v = A.values(e.target), qty = A.parseQty(v.iqty), pr = A.parseBRL(v.iprice), er = {};
+      if (!v.idesc) er.idesc = "Descreva o item."; if (qty == null) er.iqty = "Quantidade inválida."; if (pr == null) er.iprice = "Valor inválido."; A.showErrors(e.target, er); if (Object.keys(er).length) return;
+      const so = stockOpts.find((x) => x.id === (($("#isi") && $("#isi").value) || "")), sc = so && so.avg_cost_cents != null ? Math.round(Number(so.avg_cost_cents)) : 0;
+      if (so && sc > 0 && pr < sc && !confirm("O preço informado (" + A.brl(pr) + ") está abaixo do custo médio da peça (" + A.brl(sc) + "). Adicionar mesmo assim?")) return;
+      run(() => sb.from("quote_items").insert({ quote_id: id, position: items.length + 1, kind: $("#ik").value, description: v.idesc, qty, unit_price_cents: pr, stock_item_id: ($("#isi") && $("#isi").value) || null }), "Item adicionado."); };
+    main.querySelectorAll("[data-del]").forEach((b) => (b.onclick = () => { if (confirm("Remover este item do rascunho?")) run(() => sb.from("quote_items").delete().eq("id", b.dataset.del)); }));
+    if ($("#send")) $("#send").onclick = () => { if (!items.length) return A.toast("Adicione ao menos um item."); if (confirm("Enviar para aprovação? Depois disso os itens não podem mais ser alterados sem reabrir.")) run(() => sb.from("quotes").update({ status: "aguardando_aprovacao" }).eq("id", id), "Orçamento aguardando aprovação."); };
+    if ($("#reopen")) $("#reopen").onclick = () => { if (confirm("Reabrir para edição?")) run(() => sb.from("quotes").update({ status: "rascunho" }).eq("id", id)); };
+    if ($("#all")) $("#all").onclick = () => main.querySelectorAll("[data-ap]").forEach((c) => (c.checked = true));
+    if ($("#dec")) $("#dec").onclick = () => { const ids = [...main.querySelectorAll("[data-ap]:checked")].map((c) => c.dataset.ap);
+      if (!confirm("Registrar: " + ids.length + " de " + items.length + " itens aprovados pelo cliente, via " + CHL[$("#ch").value] + "? Esta decisão fica registrada com data e responsável.")) return;
+      run(() => sb.rpc("register_quote_decision", { p_quote: id, p_approved: ids, p_channel: $("#ch").value, p_note: $("#dn").value.trim() }), "Decisão registrada."); };
+    if ($("#rev")) $("#rev").onclick = async () => { const { data, error } = await sb.rpc("new_quote_revision", { p_quote: id }); if (error) return A.toast(A.humanError(error)); location.href = "orcamento.html?id=" + data; };
+    if ($("#toWo")) $("#toWo").onclick = async () => { if (!confirm("Abrir uma ordem de serviço a partir deste orçamento?")) return; const { data, error } = await sb.rpc("convert_quote_to_wo", { p_quote: id }); if (error) return A.toast(A.humanError(error)); location.href = "os-detalhe.html?id=" + data; };
+    if ($("#comp")) $("#comp").onclick = async () => {
+      if (!confirm("Criar um orçamento complementar para esta OS? O cliente precisará aprovar de novo, e o valor soma ao total da OS.")) return;
+      const { data, error } = await sb.from("quotes").insert({ work_order_id: q.work_order_id, customer_id: q.customer_id, vehicle_id: q.vehicle_id }).select("id").single();
+      if (error) return A.toast(A.humanError(error)); location.href = "orcamento.html?id=" + data.id;
+    };
+    $("#prt").onclick = () => window.print();
+    $("#cp").onclick = async () => {
+      const lines = items.map((i) => "- " + i.description + ": " + A.brl(A.lineCents(i.qty, i.unit_price_cents))).join("\n");
+      const msg = "Olá, " + q.customer_name + "! Segue o orçamento Nº " + A.pad(q.number) + " do veículo " + q.vehicle_plate + " (" + q.vehicle_desc + "):\n" + lines + "\nTotal: " + A.brl(A.netCents(sub, q.discount_pct)) + "\nValidade: " + dbr(q.valid_until) + ".\nPara aprovar, responda informando quais itens você autoriza.";
+      try { await navigator.clipboard.writeText(msg); A.toast("Mensagem copiada. Cole no WhatsApp."); } catch { prompt("Copie a mensagem:", msg); } };
+  }
+  render();
+})();
+</script></body></html>

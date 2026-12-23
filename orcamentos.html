@@ -1,0 +1,56 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Hélio Mec - Oficina Mecânica</title><link rel="stylesheet" href="css/style.css"></head><body><div id="app"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script><script src="js/config.js"></script><script src="js/app.js"></script>
+<script>
+(async () => {
+  const A = App, { esc, $ } = A;
+  const ctx = await A.boot({ title: "Orçamentos", perm: "quotes:view" }); const { sb, can, main } = ctx;
+  const SIZE = 20, sp = new URLSearchParams(location.search), st = { q: "", status: sp.get("status") || "todos", page: 1 };
+  const opts = '<option value="todos">Todos</option>' + Object.entries(A.Q_STATUS).map(([k, v]) => '<option value="' + k + '">' + v[0] + "</option>").join("");
+  main.innerHTML = '<div class="head"><h1>Orçamentos</h1>' + (can("quotes:create") ? '<button class="btn nova" id="new"><span class="mais" aria-hidden="true">+</span> Novo orçamento</button>' : "") + '</div>'
+    + '<form class="card filters" id="flt" role="search"><input id="q" placeholder="Nº, placa ou cliente" aria-label="Buscar orçamentos"><select id="status" aria-label="Situação">' + opts + '</select><span></span><button class="btn">Filtrar</button></form>'
+    + '<div class="card"><div id="list"></div><div id="pg"></div></div><dialog id="dlg"></dialog>';
+  $("#status").value = st.status;
+  $("#flt").onsubmit = (e) => { e.preventDefault(); st.q = $("#q").value.replace(/[,()%*\\]/g, "").trim(); st.status = $("#status").value; st.page = 1; load(); };
+
+  async function load() {
+    const L = $("#list"); L.innerHTML = '<p class="state" role="status">Carregando…</p>'; $("#pg").innerHTML = "";
+    let q = sb.from("quotes").select("id,number,revision,customer_name,vehicle_plate,status,valid_until,discount_pct,approved_at,work_orders(number)", { count: "exact" });
+    if (st.status !== "todos") q = q.eq("status", st.status);
+    if (st.q) { const d = A.digits(st.q), pl = A.plate(st.q), parts = ["customer_name.ilike.%" + st.q + "%"]; if (d) parts.push("number.eq." + d); if (pl.length >= 3) parts.push("vehicle_plate.ilike.%" + pl + "%"); q = q.or(parts.join(",")); }
+    const { data, count, error } = await q.order("number", { ascending: false }).range((st.page - 1) * SIZE, st.page * SIZE - 1);
+    if (error) { L.innerHTML = '<p class="state err" role="alert">Não foi possível carregar os orçamentos. Confira se a migração 0004 foi aplicada.</p>'; return; }
+    if (!data.length) { L.innerHTML = '<p class="state">' + (st.q || st.status !== "todos" ? "Nenhum orçamento encontrado." : "Nenhum orçamento criado ainda.") + "</p>"; return; }
+    const { data: tt } = await sb.from("quote_totals").select("quote_id,subtotal_cents,approved_cents").in("quote_id", data.map((x) => x.id));
+    const T = Object.fromEntries((tt || []).map((t) => [t.quote_id, t]));
+    L.innerHTML = '<div class="tw"><table><thead><tr><th>Nº</th><th>Cliente</th><th>Veículo</th><th>OS</th><th>Validade</th><th>Status</th><th class="n">Total</th></tr></thead><tbody>'
+      + data.map((x) => { const t = T[x.id] || { subtotal_cents: 0, approved_cents: 0 }, total = A.netCents(x.approved_at ? t.approved_cents : t.subtotal_cents, x.discount_pct);
+        return '<tr><td><a class="link" href="orcamento.html?id=' + x.id + '">' + A.pad(x.number) + (x.revision > 1 ? " rev. " + x.revision : "") + '</a></td><td>' + esc(x.customer_name) + '</td><td>' + esc(x.vehicle_plate) + '</td><td>' + (x.work_orders ? A.pad(x.work_orders.number) : "—")
+          + '</td><td>' + esc(x.valid_until.split("-").reverse().join("/")) + '</td><td>' + A.sbadge(A.Q_STATUS, A.isExpired(x) ? "expirado" : x.status) + '</td><td class="n">' + A.brl(total) + "</td></tr>"; }).join("") + "</tbody></table></div>";
+    A.pager($("#pg"), { page: st.page, total: count, size: SIZE, go: (p) => { st.page = p; load(); } });
+  }
+
+  async function openNew() {
+    const { data: cs } = await sb.from("customers").select("id,name").eq("active", true).order("name").limit(1000);
+    const dlg = $("#dlg");
+    dlg.innerHTML = '<form id="nf" novalidate><h2>Novo orçamento</h2><div id="msg"></div><div class="grid2">'
+      + A.select("customer_id", "Cliente", (cs || []).map((c) => [c.id, c.name]), "", { required: true, blank: "Selecione…", span: true })
+      + A.select("vehicle_id", "Veículo", [], "", { required: true, blank: "Selecione o cliente primeiro", span: true }) + '</div>'
+      + '<p class="sub">Para orçar dentro de uma ordem de serviço, use o botão “Novo orçamento” na tela da OS.</p>'
+      + '<div class="bar"><button class="btn p" id="save">Criar orçamento</button><button type="button" class="btn" id="close">Cancelar</button></div></form>';
+    dlg.showModal(); $("#close").onclick = () => dlg.close();
+    $("#customer_id").onchange = async (e) => {
+      const sel = $("#vehicle_id"); if (!e.target.value) { sel.innerHTML = '<option value="">Selecione o cliente primeiro</option>'; return; }
+      const { data: vs } = await sb.from("vehicles").select("id,plate,brand,model").eq("customer_id", e.target.value).eq("active", true).order("plate");
+      sel.innerHTML = (vs && vs.length ? '<option value="">Selecione…</option>' : '<option value="">Este cliente não tem veículos ativos</option>') + (vs || []).map((v) => '<option value="' + v.id + '">' + esc(v.plate + " — " + v.brand + " " + v.model) + "</option>").join("");
+    };
+    $("#nf").onsubmit = async (e) => {
+      e.preventDefault(); const form = e.target, v = A.values(form), er = {}; if (!v.customer_id) er.customer_id = "Selecione o cliente."; if (!v.vehicle_id) er.vehicle_id = "Selecione o veículo.";
+      A.showErrors(form, er); if (Object.keys(er).length) return; $("#save").disabled = true;
+      const { data, error } = await sb.from("quotes").insert({ customer_id: v.customer_id, vehicle_id: v.vehicle_id }).select("id").single(); $("#save").disabled = false;
+      if (error) return $("#msg").innerHTML = A.notice("er", esc(A.humanError(error))); location.href = "orcamento.html?id=" + data.id;
+    };
+  }
+  if ($("#new")) $("#new").onclick = openNew;
+  load();
+})();
+</script></body></html>

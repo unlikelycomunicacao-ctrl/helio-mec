@@ -1,0 +1,28 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Hélio Mec - Oficina Mecânica</title><link rel="stylesheet" href="css/style.css"></head><body><div id="app"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script><script src="js/config.js"></script><script src="js/app.js"></script>
+<script>
+(async () => {
+  const ctx = await App.boot({ title: "Painel" }); const { sb, can, main } = ctx, A = App;
+  const neg = new URLSearchParams(location.search).has("negado");
+  const cnt = async (t, f) => { let q = sb.from(t).select("id", { count: "exact", head: true }); q = f(q); const { count, error } = await q; return error ? null : (count ?? 0); };
+  const items = [];
+  if (can("work_orders:view")) {
+    items.push(["OS em andamento", "os.html?status=andamento", await cnt("work_orders", (q) => q.not("status", "in", "(concluida,cancelada)"))]);
+    for (const [k, l] of [["aguardando_aprovacao", "OS aguardando aprovação"], ["aguardando_pecas", "OS aguardando peças"], ["em_execucao", "OS em execução"], ["pronta_para_entrega", "Prontas para retirada"]])
+      items.push([l, "os.html?status=" + k, await cnt("work_orders", (q) => q.eq("status", k))]);
+    items.push(["OS encerradas (histórico)", "os.html?status=encerradas", await cnt("work_orders", (q) => q.in("status", ["concluida", "cancelada"]))]);
+  }
+  if (can("quotes:view")) items.push(["Orçamentos aguardando aprovação", "orcamentos.html?status=aguardando_aprovacao", await cnt("quotes", (q) => q.eq("status", "aguardando_aprovacao"))]);
+  if (can("inventory:view")) items.push(["Peças abaixo do mínimo", "estoque.html?filtro=baixo", await cnt("stock_items_view", (q) => q.eq("low_stock", true))]);
+  if (can("customers:view")) items.push(["Clientes ativos", "clientes.html", await cnt("customers", (q) => q.eq("active", true))]);
+  if (can("vehicles:view")) items.push(["Veículos ativos", "veiculos.html", await cnt("vehicles", (q) => q.eq("active", true))]);
+  if (can("finance:view")) {
+    const t = A.today(), { data: f } = await sb.rpc("finance_summary", { p_from: t.slice(0, 8) + "01", p_to: t });
+    if (f) items.push(["A receber em aberto", "receber.html", null, f.a_receber_cents], ["Vencido a receber", "receber.html?status=vencida", null, f.vencido_receber_cents],
+      ["A pagar em até 7 dias", "pagar.html", null, f.a_pagar_7d_cents], ["Recebido no mês", "financeiro.html", null, f.recebido_cents]);
+  }
+  main.innerHTML = '<div class="head"><h1>Painel</h1></div>' + (neg ? A.notice("er", "Você não tem permissão para acessar essa tela.") : "")
+    + '<div class="cards">' + items.map(([l, h, v, money]) => '<a class="card kpi" href="' + h + '"><span style="color:var(--mut)">' + A.esc(l) + '</span><b>' + (money != null ? A.brl(money) : v == null ? "—" : v.toLocaleString("pt-BR")) + '</b></a>').join("") + '</div>'
+    + '<p style="color:var(--mut)">A agenda será adicionada em uma próxima fase, e seus indicadores aparecerão aqui.</p>';
+})();
+</script></body></html>

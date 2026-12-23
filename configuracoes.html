@@ -1,0 +1,28 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Hélio Mec - Oficina Mecânica</title><link rel="stylesheet" href="css/style.css"></head><body><div id="app"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script><script src="js/config.js"></script><script src="js/app.js"></script>
+<script>
+(async () => {
+  const A = App, { esc, $ } = A;
+  const ctx = await A.boot({ title: "Configurações", perm: "settings:view" }); const { sb, can, main } = ctx; const canEdit = can("settings:edit");
+  const { data: s } = await sb.from("workshop_settings").select("*").maybeSingle();
+  if (!s) { main.innerHTML = A.notice("er", "Configurações não encontradas. Confira se a migração 0001 foi aplicada."); return; }
+  const f = A.field;
+  main.innerHTML = '<div class="head"><h1>Configurações da oficina</h1></div><form class="card" id="sf" novalidate><div id="msg"></div><div class="grid2">'
+    + f("system_name", "Nome do sistema", { required: true, value: s.system_name }) + '<div class="fld"><label for="accent_color">Cor de destaque</label><input id="accent_color" name="accent_color" type="color" value="' + esc(s.accent_color) + '"><p class="err" data-err="accent_color"></p></div>'
+    + f("legal_name", "Razão social", { value: s.legal_name }) + f("trade_name", "Nome fantasia", { value: s.trade_name }) + f("cnpj", "CNPJ", { value: A.fmt.doc(s.cnpj), mode: "numeric" }) + f("phone", "Telefone", { value: s.phone, mode: "tel" })
+    + f("email", "E-mail comercial", { type: "email", value: s.email }) + f("address", "Endereço", { value: s.address }) + A.select("timezone", "Fuso horário", A.TZ.map((t) => [t, t]), s.timezone, { blank: false })
+    + f("discount_limit_pct", "Limite de desconto sem autorização (%)", { value: s.discount_limit_pct, mode: "decimal" }) + '<label class="span2" style="display:flex;gap:10px;align-items:center;min-height:44px"><input type="checkbox" name="allow_delivery_with_pending" ' + (s.allow_delivery_with_pending ? "checked" : "") + '> Permitir entregar veículo com pagamento pendente (exige autorização de gerente e motivo)</label><label class="span2" style="display:flex;gap:10px;align-items:center;min-height:44px"><input type="checkbox" name="allow_negative_stock" ' + (s.allow_negative_stock ? "checked" : "") + '> Permitir saldo de estoque negativo (não recomendado)</label></div><button class="btn p" id="save" ' + (canEdit ? "" : "disabled") + '>Salvar configurações</button></form>';
+  $("#sf").onsubmit = async (e) => {
+    e.preventDefault(); const form = e.target, v = A.values(form), er = {}; $("#msg").innerHTML = "";
+    const cnpj = A.digits(v.cnpj), disc = Number(v.discount_limit_pct.replace(",", "."));
+    if (!v.system_name) er.system_name = "Informe o nome do sistema."; if (cnpj && !A.isCnpj(cnpj)) er.cnpj = "CNPJ inválido."; if (v.email && !A.EMAIL_RE.test(v.email)) er.email = "E-mail inválido.";
+    if (!(disc >= 0 && disc <= 100)) er.discount_limit_pct = "Informe um valor entre 0 e 100.";
+    A.showErrors(form, er); if (Object.keys(er).length) return;
+    const n = (x) => x || null; $("#save").disabled = true;
+    const { data, error } = await sb.from("workshop_settings").update({ system_name: v.system_name, legal_name: n(v.legal_name), trade_name: n(v.trade_name), cnpj: n(cnpj), phone: n(A.digits(v.phone)), email: n(v.email), address: n(v.address), accent_color: v.accent_color, timezone: v.timezone, discount_limit_pct: disc, allow_delivery_with_pending: v.allow_delivery_with_pending === "on", allow_negative_stock: v.allow_negative_stock === "on" }).eq("id", true).select("id");
+    $("#save").disabled = false;
+    if (error || !data || !data.length) return $("#msg").innerHTML = A.notice("er", "Não foi possível salvar as configurações.");
+    A.toast("Configurações salvas."); setTimeout(() => location.reload(), 600);
+  };
+})();
+</script></body></html>

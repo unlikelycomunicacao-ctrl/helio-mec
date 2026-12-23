@@ -1,0 +1,90 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Hélio Mec - Oficina Mecânica</title><link rel="stylesheet" href="css/style.css"></head><body><div id="app"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script><script src="js/config.js"></script><script src="js/app.js"></script>
+<script>
+(async () => {
+  const A = App, { esc, $, fmt, digits } = A;
+  const ctx = await A.boot({ title: "Clientes", perm: "customers:view" }); const { sb, can, main, user } = ctx;
+  const SIZE = 20, st = { q: "", status: "ativos", sort: "nome", page: 1 };
+  main.innerHTML = '<div class="head"><h1>Clientes</h1>' + (can("customers:create") ? '<button class="btn nova" id="new"><span class="mais" aria-hidden="true">+</span> Novo cliente</button>' : "") + '</div>'
+    + '<form class="card filters" id="flt" role="search"><input id="q" placeholder="Nome, CPF/CNPJ, telefone ou placa" aria-label="Buscar clientes">'
+    + '<select id="status" aria-label="Situação"><option value="ativos">Ativos</option><option value="inativos">Inativos</option><option value="todos">Todos</option></select>'
+    + '<select id="sort" aria-label="Ordenação"><option value="nome">Nome (A–Z)</option><option value="recentes">Mais recentes</option></select><button class="btn">Filtrar</button></form>'
+    + '<div class="card"><div id="list"></div><div id="pg"></div></div><dialog id="dlg"></dialog>';
+  $("#flt").onsubmit = (e) => { e.preventDefault(); st.q = $("#q").value.replace(/[,()%*\\]/g, "").trim(); st.status = $("#status").value; st.sort = $("#sort").value; st.page = 1; load(); };
+
+  async function load() {
+    const L = $("#list"); L.innerHTML = '<p class="state" role="status">Carregando…</p>'; $("#pg").innerHTML = "";
+    let q = sb.from("customers").select("id,name,document,phone,city,state,active", { count: "exact" });
+    if (st.status === "ativos") q = q.eq("active", true); if (st.status === "inativos") q = q.eq("active", false);
+    if (st.q) {
+      const d = digits(st.q), pl = A.plate(st.q), parts = ["name.ilike.%" + st.q + "%"];
+      if (d) parts.push("document.eq." + d, "phone.ilike.%" + d + "%");
+      if (pl.length >= 3) { const { data: vs } = await sb.from("vehicles").select("customer_id").ilike("plate", "%" + pl + "%").limit(50); const ids = (vs || []).map((v) => v.customer_id); if (ids.length) parts.push("id.in.(" + ids.join(",") + ")"); }
+      q = q.or(parts.join(","));
+    }
+    q = st.sort === "recentes" ? q.order("created_at", { ascending: false }) : q.order("name");
+    const { data, count, error } = await q.range((st.page - 1) * SIZE, st.page * SIZE - 1);
+    if (error) { L.innerHTML = '<p class="state err" role="alert">Não foi possível carregar os clientes. Confira se as migrações foram aplicadas.</p>'; return; }
+    if (!data.length) { L.innerHTML = '<p class="state">' + (st.q ? "Nenhum cliente encontrado para essa busca." : "Nenhum cliente cadastrado ainda.") + "</p>"; return; }
+    L.innerHTML = '<div class="tw"><table><thead><tr><th>Nome</th><th>CPF/CNPJ</th><th>Telefone</th><th>Cidade</th><th>Situação</th></tr></thead><tbody>'
+      + data.map((c) => '<tr><td><button class="link" data-id="' + c.id + '">' + esc(c.name) + '</button></td><td>' + esc(fmt.doc(c.document) || "—") + '</td><td>' + esc(fmt.phone(c.phone) || "—") + '</td><td>' + esc(c.city ? c.city + (c.state ? "/" + c.state : "") : "—") + '</td><td>' + A.badge(c.active) + '</td></tr>').join("") + "</tbody></table></div>";
+    A.pager($("#pg"), { page: st.page, total: count, size: SIZE, go: (p) => { st.page = p; load(); } });
+  }
+  $("#list").onclick = (e) => { const b = e.target.closest("[data-id]"); if (b) openForm(b.dataset.id); };
+  if ($("#new")) $("#new").onclick = () => openForm(null);
+
+  async function openForm(id) {
+    let c = {}, vehicles = [];
+    if (id) {
+      const r = await sb.from("customers").select("*").eq("id", id).maybeSingle(); if (!r.data) return A.toast("Cliente não encontrado.");
+      c = r.data;
+      if (can("vehicles:view")) vehicles = (await sb.from("vehicles").select("id,plate,brand,model").eq("customer_id", id).order("plate")).data || [];
+    }
+    const canSave = can(id ? "customers:edit" : "customers:create"), dlg = $("#dlg"), f = A.field;
+    dlg.innerHTML = '<form id="cf" novalidate><h2>' + (id ? "Cliente" : "Novo cliente") + '</h2><div id="dup"></div><div id="msg"></div><div class="grid2">'
+      + f("name", "Nome completo ou razão social", { required: true, value: c.name, span: true }) + f("document", "CPF ou CNPJ", { value: A.fmt.doc(c.document), mode: "numeric", hint: "Opcional." }) + f("email", "E-mail", { type: "email", value: c.email })
+      + f("phone", "Telefone", { value: c.phone, mode: "tel" }) + f("whatsapp", "WhatsApp", { value: c.whatsapp, mode: "tel" }) + f("zip_code", "CEP", { value: c.zip_code, mode: "numeric" }) + f("street", "Endereço", { value: c.street })
+      + f("number", "Número", { value: c.number }) + f("complement", "Complemento", { value: c.complement }) + f("district", "Bairro", { value: c.district }) + f("city", "Cidade", { value: c.city })
+      + A.select("state", "Estado", A.UFS.map((u) => [u, u]), c.state) + f("source", "Origem do cadastro", { value: c.source, hint: "Ex.: indicação, balcão, redes sociais." }) + A.textarea("notes", "Observações", c.notes) + '</div>'
+      + (id ? '<h2>Veículos</h2>' + (vehicles.length ? '<ul>' + vehicles.map((v) => '<li><a href="veiculos.html">' + esc(v.plate + " — " + v.brand + " " + v.model) + '</a></li>').join("") + '</ul>' : '<p style="color:var(--mut)">Nenhum veículo vinculado.</p>') + '<p style="color:var(--mut);font-size:13px">Histórico de orçamentos, ordens de serviço e pagamentos aparecerá aqui quando esses módulos forem implementados.</p>' : "")
+      + '<div class="bar"><button class="btn p" id="save" ' + (canSave ? "" : "disabled") + '>Salvar cliente</button><button type="button" class="btn" id="close">Fechar</button>'
+      + (id && can("customers:edit") ? '<button type="button" class="btn ' + (c.active ? "d" : "") + '" id="tog">' + (c.active ? "Inativar cliente" : "Reativar cliente") + "</button>" : "") + "</div></form>";
+    dlg.showModal();
+    $("#close").onclick = () => dlg.close();
+    if ($("#tog")) $("#tog").onclick = async () => {
+      if (!confirm(c.active ? "Inativar este cliente? Ele deixará de aparecer nas listas de ativos, mas o histórico será mantido." : "Reativar este cliente?")) return;
+      const { error } = await sb.from("customers").update({ active: !c.active }).eq("id", id);
+      if (error) return A.toast("Não foi possível concluir a operação."); dlg.close(); A.toast("Operação concluída."); load();
+    };
+    let confirmed = false;
+    $("#cf").onsubmit = async (e) => {
+      e.preventDefault(); const form = e.target, v = A.values(form), er = {}; $("#msg").innerHTML = "";
+      if (v.name.length < 2) er.name = "Informe o nome completo ou a razão social.";
+      const doc = digits(v.document); if (doc && !(doc.length === 11 ? A.isCpf(doc) : doc.length === 14 ? A.isCnpj(doc) : false)) er.document = "CPF ou CNPJ inválido.";
+      const ph = digits(v.phone), wa = digits(v.whatsapp), cep = digits(v.zip_code);
+      if (ph && ![10, 11].includes(ph.length)) er.phone = "Informe DDD + número (10 ou 11 dígitos).";
+      if (wa && ![10, 11].includes(wa.length)) er.whatsapp = "Informe DDD + número (10 ou 11 dígitos).";
+      if (v.email && !A.EMAIL_RE.test(v.email)) er.email = "E-mail inválido.";
+      if (cep && cep.length !== 8) er.zip_code = "O CEP deve ter 8 dígitos.";
+      A.showErrors(form, er); if (Object.keys(er).length) return;
+      if (!id && !confirmed) {
+        const parts = ["name.ilike." + v.name.replace(/[,()%*\\]/g, "")]; if (ph) parts.push("phone.eq." + ph);
+        const { data: dups } = await sb.from("customers").select("id,name").or(parts.join(",")).limit(5);
+        if (dups && dups.length) {
+          $("#dup").innerHTML = '<div class="notice n-wn" role="alert"><b>Já existe cadastro parecido (mesmo nome ou telefone):</b><ul>' + dups.map((d) => "<li>" + esc(d.name) + "</li>").join("") + '</ul><button type="button" class="btn" id="anyway">Cadastrar mesmo assim</button></div>';
+          $("#anyway").onclick = () => { confirmed = true; form.requestSubmit(); }; return;
+        }
+      }
+      const n = (s) => s || null;
+      const payload = { name: v.name, document: n(doc), phone: n(ph), whatsapp: n(wa), email: n(v.email), zip_code: n(cep), street: n(v.street), number: n(v.number), complement: n(v.complement), district: n(v.district), city: n(v.city), state: n(v.state), notes: n(v.notes), source: n(v.source) };
+      $("#save").disabled = true;
+      const res = id ? await sb.from("customers").update(payload).eq("id", id).select("id") : await sb.from("customers").insert({ ...payload, created_by: user.id }).select("id");
+      $("#save").disabled = false;
+      if (res.error) { if (res.error.code === "23505") return A.showErrors(form, { document: "Já existe um cliente com este CPF/CNPJ." }); return $("#msg").innerHTML = A.notice("er", "Não foi possível salvar. Tente novamente."); }
+      if (!res.data || !res.data.length) return $("#msg").innerHTML = A.notice("er", "Nenhuma alteração foi salva (cadastro inexistente ou sem permissão).");
+      dlg.close(); A.toast("Cliente salvo."); load();
+    };
+  }
+  load();
+})();
+</script></body></html>

@@ -1,0 +1,23 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Hélio Mec - Oficina Mecânica</title><link rel="stylesheet" href="css/style.css"></head><body><div id="app"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script><script src="js/config.js"></script><script src="js/app.js"></script>
+<script>
+(async () => {
+  const { $, esc, sb, configOk, needConfig, field } = App;
+  if (!configOk) return needConfig();
+  const { data: { session } } = await sb.auth.getSession();
+  const box = $("#app");
+  if (!session) { box.innerHTML = '<main class="center"><div class="card narrow"><h1>Link inválido ou expirado</h1><p>Solicite um novo link na tela de login.</p><a class="btn" href="index.html">Ir para o login</a></div></main>'; return; }
+  box.innerHTML = '<main class="center"><form class="card narrow" id="f" novalidate><h1 style="margin-bottom:12px">Criar nova senha</h1><div id="m"></div>'
+    + field("password", "Nova senha", { type: "password", required: true, auto: "new-password", hint: "Mínimo de 8 caracteres." }) + field("confirm", "Confirmar nova senha", { type: "password", required: true, auto: "new-password" })
+    + '<button class="btn p" style="width:100%" id="go">Salvar nova senha</button></form></main>';
+  $("#f").onsubmit = async (e) => {
+    e.preventDefault(); const p = e.target.password.value, c = e.target.confirm.value;
+    const er = (t) => $("#m").innerHTML = '<div class="notice n-er" role="alert">' + esc(t) + '</div>';
+    if (p.length < 8) return er("A senha deve ter pelo menos 8 caracteres.");
+    if (p !== c) return er("As senhas não conferem.");
+    const { error } = await sb.auth.updateUser({ password: p });
+    if (error) return er("Não foi possível alterar a senha. Solicite um novo link de recuperação.");
+    location.replace("painel.html");
+  };
+})();
+</script></body></html>
